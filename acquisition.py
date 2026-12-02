@@ -103,6 +103,10 @@ def run(profile_name, moving=False):
     if bool(settings.get('motion')) != moving:
         raise ValueError('Use lidarmove.py with a motion configuration; lidarmeasure.py does not command motion')
     if moving and settings['motion'].get('dry_run'):
+        if 'sweep_argv' not in settings['motion']:
+            print('Wind scan geometry and timing validated. Use lidar-sweep --dry-run to preview a wind reading.',
+                  flush=True)
+            return
         import subprocess
         from native_process import native_env
         repo = (ROOT / settings['mount']['repo']).resolve()
@@ -154,11 +158,14 @@ def run(profile_name, moving=False):
                     print(f'MultiHarp SYNC: {rates[0] / 1e6:g} MHz', flush=True)
                 acquire = events if 'window_ms' in profile else histogram
                 # MHLib calls must not race snAPI's acquisition worker. Check flags after it finishes.
-                with record_mount(settings, out) as mount_health:
+                with record_mount(settings, out) as mount_session:
+                    motion_callbacks = {}
+                    if moving and mount_session is not None:
+                        check_health, stop_motion = mount_session
+                        motion_callbacks = dict(check_health=check_health, stop_motion=stop_motion)
                     summary["acquisition_call_started_unix_s"] = time.time()
                     summary["acquisition_call_started_monotonic_s"] = time.monotonic()
-                    summary.update(acquire(sn, measurement, settings, profile, out, rates,
-                                           **({'check_health': mount_health} if moving else {})))
+                    summary.update(acquire(sn, measurement, settings, profile, out, rates, **motion_callbacks))
                     summary["acquisition_call_finished_unix_s"] = time.time()
                 clock = measurement_clock(sn)
                 write_json(out / 'clock.json', clock)

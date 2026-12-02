@@ -43,7 +43,7 @@ class LifecycleTests(unittest.TestCase):
             preview.__exit__.assert_called_once()
             self.assertEqual(printed.call_args.args[0], 'COMPLETE')
 
-    def test_until_stopped_saves_final_batch_and_closes_preview(self):
+    def test_until_stopped_at_10_mhz_saves_final_batch_and_closes_preview(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             config = root / 'aiming.json'
@@ -56,7 +56,7 @@ class LifecycleTests(unittest.TestCase):
                 'mount': {'enabled': False},
             }))
             sn = Mock(deviceConfig={'BaseResolution': 80})
-            sn.getCountRates.return_value = np.array([1000000, 1])
+            sn.getCountRates.return_value = np.array([10000000, 1])
             measurement = Mock()
             measurement.isFinished.side_effect = [False, True]
             preview = MagicMock()
@@ -90,7 +90,7 @@ class LifecycleTests(unittest.TestCase):
             summary = json.loads((out / 'summary.json').read_text())
             self.assertIsNone(summary['duration_ms'])
             self.assertEqual(summary['status'], 'stopped')
-            self.assertEqual(summary['rates_before_Hz'][0], 1000000)
+            self.assertEqual(summary['rates_before_Hz'][0], 10000000)
             self.assertEqual(summary['stream']['stop_reason'], 'user')
             self.assertEqual(summary['stream']['committed_records'], 2)
             self.assertTrue((out / 'preview.json').exists())

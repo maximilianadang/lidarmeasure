@@ -20,6 +20,8 @@ def plot_capture(directory):
     settings = json.loads((directory / 'lidar-settings.json').read_text())
     config = settings['plot']
     summary = json.loads((directory / 'summary.json').read_text())
+    rates = summary.get('rates_before_Hz')
+    sync_rate_hz = rates[0] if rates else settings.get('expected_sync_rate_hz')
     with np.load(directory / 'histogram.npz') as data:
         delay, ranges, counts, weighted = range_data(data['time_ps'], data['counts'][config['channel']], config)
     np.savetxt(directory / 'range-counts-over-r4.csv',
@@ -30,7 +32,7 @@ def plot_capture(directory):
                        formula='R = reference_distance_m + c * (delay_ns - reference_delay_ns) * 1e-9 / 2',
                        ordinate='raw photon counts / range_m**4', background_subtracted=False,
                        independent_calibration_validation=False,
-                       range_ambiguity_m=C / (2 * settings['expected_sync_rate_hz']))
+                       range_ambiguity_m=C / (2 * sync_rate_hz) if sync_rate_hz else None)
     (directory / 'range-plot-calibration.json').write_text(json.dumps(calibration, indent=2) + '\n')
     for name, x, y, xlabel, ylabel in (
         ('histogram.png', delay, counts, 'Measured delay relative to SYNC (ns)', 'Photon counts per bin'),

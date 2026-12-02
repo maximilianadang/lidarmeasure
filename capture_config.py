@@ -1,14 +1,96 @@
 """Shared capture configuration; importing this module does not open hardware."""
 import argparse
 import configparser
+import csv
 import json
 import math
 import sys
 from dataclasses import asdict
+from io import StringIO
 from pathlib import Path
 from run_paths import read_settings
 
 ROOT = Path(__file__).resolve().parent
+
+
+_WIND_OPTIONS = (
+    ('outlet_range_m', float, 'Slant range from the LiDAR to the outlet at zero'),
+    ('far_m', float, 'End distance downwind of the outlet in meters'),
+    ('near_m', float, 'Start distance downwind of the outlet in meters'),
+    ('wind_port', str, 'Thies anemometer serial device'),
+    ('wind_baud', int, 'Thies anemometer baud rate'),
+    ('wind_north_deg', float, 'Clockwise angle from the zero heading to sensor north'),
+    ('baseline_elevation_deg', float, 'Elevation of the zero beam in degrees'),
+    ('baseline_roll_deg', float, 'Roll of the zero frame in degrees'),
+)
+
+
+def _add_wind_scan_arguments(parser):
+    group = parser.add_argument_group('live near-to-far wind scan')
+    group.add_argument('--wind-scan', type=Path, help='Read scan geometry and wind settings from a JSON file')
+    for name, convert, help_text in _WIND_OPTIONS:
+        group.add_argument('--' + name.replace('_', '-'), type=convert, help=help_text)
+    group.add_argument('--traverse-s', type=float, help='Sweep duration in seconds')
+    group.add_argument('--approach-s', type=float, help='Seconds to approach the start of the sweep (default: 0)')
+
+
+def _wind_scan_settings(args):
+    overrides = {name: getattr(args, name) for name, _, _ in _WIND_OPTIONS if getattr(args, name) is not None}
+    if args.wind_scan is None and not overrides:
+        return None
+    if args.delta:
+        raise ValueError('Wind scans use absolute pointing')
+    if args.wind_scan:
+        wind_path = args.wind_scan.resolve()
+        wind = json.loads(wind_path.read_text())
+        if not isinstance(wind, dict):
+            raise ValueError('Wind scan JSON must contain an object')
+        if 'wind_reader' in wind:
+            wind['wind_reader'] = str((wind_path.parent / wind['wind_reader']).resolve())
+    else:
+        required = ('outlet_range_m', 'far_m', 'wind_port')
+        missing = ['--' + name.replace('_', '-') for name in required if name not in overrides]
+        if missing:
+            raise ValueError('Wind scan requires ' + ', '.join(missing))
+        wind = {}
+    wind.update(overrides)
+    from mount_motion import downwind_module
+    return asdict(downwind_module().DownwindScanConfig(**wind))
+
+
+def _apply_motion_timing(motion, args, settings_path, read_waypoints):
+    if args.traverse_s is None:
+        if args.approach_s is not None:
+            raise ValueError('--approach-s requires --traverse-s')
+        if args.path is None and not motion.get('path'):
+            raise ValueError('Specify --path or supply wind scan timing with --traverse-s')
+        csv_path = args.path.resolve() if args.path else (settings_path.parent / motion['path']).resolve()
+        points = read_waypoints(csv_path)
+        motion.update(path=str(csv_path), csv_source=csv_path.read_text())
+    else:
+        if 'wind_scan' not in motion:
+            raise ValueError('--traverse-s requires a wind scan')
+        if args.path is not None:
+            raise ValueError('Choose --traverse-s or --path for sweep timing')
+        approach_s = 0 if args.approach_s is None else args.approach_s
+        if not math.isfinite(approach_s) or approach_s < 0:
+            raise ValueError('--approach-s must be finite and nonnegative')
+        if not math.isfinite(args.traverse_s) or args.traverse_s <= 0:
+            raise ValueError('--traverse-s must be finite and positive')
+        if not math.isfinite((approach_s + args.traverse_s) * 1000):
+            raise ValueError('Wind scan duration is too large')
+        # Live targets come from the wind. The sweep consumes only these segment durations.
+        points = [(0, 0, args.traverse_s)]
+        if approach_s:
+            points.insert(0, (0, 0, approach_s))
+        snapshot = StringIO()
+        writer = csv.writer(snapshot, lineterminator='\n')
+        writer.writerow(('az', 'el', 'duration'))
+        writer.writerows(points)
+        motion.pop('path', None)
+        motion['csv_source'] = snapshot.getvalue()
+    motion['targets'] = [dict(azimuth=az, elevation=el, duration_s=duration)
+                         for az, el, duration in points]
 
 
 def load_settings(profile_name, argv=None, moving=False):
@@ -26,41 +108,38 @@ def load_settings(profile_name, argv=None, moving=False):
         from astromount_sequence import read_waypoints, add_arguments, controller_values, MOTION_FIELDS
         from astromount_config import FRAME, motion_defaults
         motion = settings['motion'] = {**motion_defaults(), **motion}
-        add_arguments(parser, path_required=not bool(motion.get('path')), defaults=motion,
+        add_arguments(parser, path_required=False, defaults=motion,
                       delta_help='Accumulate deltas from initial measured pointing and planned endpoints')
-        parser.add_argument('--wind-scan', type=Path,
-                            help='Use a surveyed live downwind scan configuration and the sweep CSV timing')
+        _add_wind_scan_arguments(parser)
     elif profile_name == 'measurement' and not moving:
-        parser.add_argument('--until-stopped', action='store_true',
-                            help='Record until Ctrl+C')
+        timing = parser.add_mutually_exclusive_group()
+        # Omitted flags leave the profile unchanged. None means open-ended.
+        timing.add_argument('--duration-ms', type=int, metavar='MS', default=argparse.SUPPRESS,
+                            help='Override the configured recording duration in milliseconds')
+        timing.add_argument('--until-stopped', dest='duration_ms', action='store_const', const=None,
+                            default=argparse.SUPPRESS, help='Record until Ctrl+C')
     args = parser.parse_args(argv)
     if args.preview is not None:
         settings.setdefault('preview', {})['enabled'] = args.preview
     if motion:
         if 'targets' in motion or 'speed_deg_s' in motion: raise ValueError('Use sweep CSV input for lidarmove')
-        csv_path = args.path.resolve() if args.path else (path.parent / motion['path']).resolve()
-        motion.update(path=str(csv_path), delta=args.delta, dry_run=args.dry_run, timeout_s=args.timeout,
-                      polarity=str(args.polarity.resolve()), csv_source=csv_path.read_text(),
-                      targets=[dict(azimuth=az, elevation=el, duration_s=duration)
-                               for az, el, duration in read_waypoints(csv_path)])
+        wind_scan = _wind_scan_settings(args)
+        if wind_scan is not None:
+            motion['wind_scan'] = wind_scan
+        _apply_motion_timing(motion, args, path, read_waypoints)
+        motion.update(delta=args.delta, dry_run=args.dry_run, timeout_s=args.timeout,
+                      polarity=str(args.polarity.resolve()), driver='sweep.py')
         motion.update(controller_values(args))
-        motion['driver'] = 'sweep.py'
-        if args.wind_scan:
-            if args.delta: raise ValueError('--wind-scan uses absolute pointing')
-            from mount_motion import downwind_module
-            wind_path = args.wind_scan.resolve()
-            wind = json.loads(wind_path.read_text())
-            if 'wind_reader' in wind:
-                wind['wind_reader'] = str((wind_path.parent / wind['wind_reader']).resolve())
-            motion['wind_scan'] = asdict(downwind_module().DownwindScanConfig(**wind))
         settings['mount'].update(port=args.port, baseline=str(args.baseline.resolve()),
                                  pitch_sign=FRAME.pitch_sign, yaw_sign=FRAME.yaw_sign)
-        motion['sweep_argv'] = ['--path', str(csv_path), '--timeout', str(args.timeout), '--port', args.port,
-                                   '--baseline', str(args.baseline.resolve()), '--polarity', str(args.polarity.resolve())]
-        if args.delta: motion['sweep_argv'].append('--delta')
-        if args.dry_run: motion['sweep_argv'].append('--dry-run')
-        for key in MOTION_FIELDS:
-            motion['sweep_argv'].extend(['--' + key.replace('_', '-'), str(motion[key])])
+        if 'path' in motion:
+            motion['sweep_argv'] = ['--path', motion['path'], '--timeout', str(args.timeout),
+                                   '--port', args.port, '--baseline', str(args.baseline.resolve()),
+                                   '--polarity', str(args.polarity.resolve())]
+            if args.delta: motion['sweep_argv'].append('--delta')
+            if args.dry_run: motion['sweep_argv'].append('--dry-run')
+            for key in MOTION_FIELDS:
+                motion['sweep_argv'].extend(['--' + key.replace('_', '-'), str(motion[key])])
     profile = settings["profiles"][profile_name]
     if settings.get('motion'):
         from mount_motion import validate_motion
@@ -69,8 +148,8 @@ def load_settings(profile_name, argv=None, moving=False):
         profile['duration_ms'] = max(profile.get('window_ms', 1), math.ceil(1000 * sum(
             target.get('duration_s', motion['timeout_s']) for target in motion['targets'])))
     streaming = 'window_ms' in profile
-    if getattr(args, 'until_stopped', False):
-        profile['duration_ms'] = None
+    if hasattr(args, 'duration_ms'):
+        profile['duration_ms'] = args.duration_ms
     duration_ms = profile['duration_ms']
     if duration_ms is None and (not streaming or moving):
         raise ValueError('An open-ended duration requires stationary streaming acquisition')
@@ -107,9 +186,6 @@ def load_settings(profile_name, argv=None, moving=False):
         if type(bins) is not int or bins < 1024 or bins > 32768 or bins & (bins - 1):
             raise ValueError("T3 num_bins must be a power of two from 1024 to 32768")
         if profile.get("export_bins", bins) > bins: raise ValueError("export_bins exceeds num_bins")
-    expected = settings["expected_sync_rate_hz"]
-    tolerance = settings["sync_rate_tolerance_hz"]
-    if not 0 < tolerance < expected: raise ValueError("SYNC tolerance must be positive and below expected rate")
     settings["device_serial"] = str(settings["device_serial"])
     for key in ("system_ini", "device_ini"):
         settings[key] = str((path.parent / settings[key]).resolve())
@@ -167,10 +243,9 @@ def configure(sn, settings, profile, out):
 
 
 def check_rates(settings, rates):
+    """Require SYNC for range capture, using the existing coordinator call signature."""
     if rates[0] == 0:
         raise RuntimeError("No SYNC signal. Range capture requires laser timing; no measurement was started. Background counting needs a SYNC-independent mode.")
-    if abs(rates[0] - settings["expected_sync_rate_hz"]) > settings["sync_rate_tolerance_hz"]:
-        raise RuntimeError(f"SYNC rate outside configured tolerance: {rates}")
 
 
 def check_histogram(profile, data, bins):
