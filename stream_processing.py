@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np
 from chunk_writer import ChunkWriter
 from histogram_data import Summary
+from range_transform import t2_period_ps
 from live_preview import publish
 from native_process import native_env
 
@@ -47,7 +48,8 @@ class Processor:
         self.overflow = 0
         self.writer = ChunkWriter(out, profile, progress)
         self.progress['summary_deferred'] = profile.get('duration_ms') is None or sum(rates[1:]) > 1000000
-        self.summary = Summary(profile, settings['plot']) if 'plot' in settings and not self.progress['summary_deferred'] else None
+        self.period_ps = t2_period_ps(profile, rates[0], resolution)
+        self.summary = Summary(profile, settings['plot'], self.period_ps) if 'plot' in settings and not self.progress['summary_deferred'] else None
         self.timings = {}
         self.last_preview = 0
         self.pool = ThreadPoolExecutor(max_workers=3)
@@ -87,7 +89,10 @@ class Processor:
         if self.summary is not None:
             jobs.append(self.pool.submit(measured, 'histogram', lambda: self.summary.add(elapsed, delay, channels)))
         def preview():
-            try: publish(self.out, delay, channels, profile, self.settings['plot']['channel'], p['batches'], elapsed)
+            try:
+                plot = self.settings['plot']
+                publish(self.out, delay, channels, profile, plot['channel'], p['batches'], elapsed,
+                        config=plot, period_ps=self.period_ps)
             except OSError as error: print(f'PREVIEW could not update: {error}', file=sys.stderr, flush=True)
         preview_config = self.settings.get('preview', {})
         refresh_s = preview_config.get('refresh_ms', 500) / 1000

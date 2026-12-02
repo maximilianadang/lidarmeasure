@@ -49,9 +49,13 @@ Press Ctrl+C to stop recording and save buffered events.
 - `system_ini`, `device_ini`: vendor paths/logging and hardware input settings.
 
 Laser repetition rate is set externally; `expected_sync_rate_hz` checks it.
-At 1 MHz the unambiguous target range is about 150 m, not 300 m: flight is round-trip.
-An 800 ps bin is about 12 cm of target range; it is not the optical resolution.
-The configured zero reference is the baffle at approximately 38 ns.
+The round-trip ambiguity interval is about 150 m at 1 MHz and 15 m at 10 MHz.
+An 800 ps bin is about 12 cm of target range. Raw T2 plots apply the delay gate
+before folding the calibrated delays into one SYNC period. The measured period
+is rounded to the nearest hardware timestamp tick so a sub-tick rate difference
+does not create an artificial peak at the SYNC boundary.
+The default calibration anchors the 98.7 ns fixed-target return at 9.75 m,
+equivalent to a zero-range timing offset of about 33.66 ns.
 
 ## Data and memory
 
@@ -113,6 +117,26 @@ saved events qualifies. Pass a directory to select a specific capture.
 /usr/bin/python3 -I plot_histogram.py output/VENDOR_RUN
 /usr/bin/python3 -s -m unittest discover -s tests
 ```
+
+For a solid target with a signal-free region beyond it, subtract the mean
+background per waterfall window and independently for the selected histogram.
+
+```bash
+/usr/bin/python3 -I plot_waterfall.py output/RUN --subtract-background
+/usr/bin/python3 -I plot_waterfall.py output/RUN --target-range-m 9.75
+/usr/bin/python3 -I plot_waterfall.py output/RUN --background-range-m 11 14
+```
+
+Automatic selection uses the strongest adjacent-bin excess in the whole
+recording. The reference band starts one laser pulse width or range bin beyond
+the target, whichever is wider. The estimator accounts for range-bin exposure
+and omits conspicuously bright bins from the reference band. If the peak is
+ambiguous or the run has other returns beyond it, specify a target distance or
+a known clear band. A band needs at least five nominal bins of exposure.
+Subtraction removes the estimated mean. Shot noise remains. The waterfall
+displays positive residuals and `--color-max` caps their color scale. The
+histogram and numerical exports retain signed residuals. Processed exports use
+the `-background-subtracted` suffix.
 
 The vendor example runs the direct snAPI histogram API for comparison with our
 streaming decoder; `plot_histogram.py` renders that format and historical captures.

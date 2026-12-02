@@ -30,9 +30,9 @@
   },
   "plot": {
     "channel": 1,
-    "reference_distance_m": 0,
-    "reference_delay_ns": 38,
-    "reference_capture": null,
+    "reference_distance_m": 9.75,
+    "reference_delay_ns": 98.7,
+    "reference_capture": "20261202T001732781288Z-measurement",
     "delay_window_ns": [
       0,
       960
@@ -40,7 +40,7 @@
     "y_transform": "counts_divided_by_range_fourth_power",
     "range_axis_min_m": 0,
     "range_axis_max_m": null,
-    "reference_description": "Baffle edge defines zero range; approximately 38 ns delay reported by user",
+    "reference_description": "Fixed-target return at about 98.7 ns, anchored to the operator's 9.75 m reference distance",
     "histogram_interval": {
       "start_s": 0,
       "duration_s": 1

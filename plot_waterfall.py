@@ -10,10 +10,11 @@ import numpy as np
 import matplotlib
 matplotlib.use('Agg')
 from matplotlib import pyplot as plt
-from range_transform import weight_counts
+from range_transform import METERS_PER_PS, WRAPPED_RANGE_LABEL, range_axis, weight_counts
 
-from histogram_data import capture_histograms
+from histogram_data import capture_histograms, capture_timing, range_bin_exposure
 from run_paths import ROOT, read_settings
+from waterfall_background import background_bins, subtract_background
 
 
 def latest_capture(output):
@@ -33,13 +34,17 @@ def latest_capture(output):
     return None
 
 
-def plot_capture(directory, start_s=None, end_s=None, raw_counts=True, color_max=None):
+def plot_capture(directory, start_s=None, end_s=None, raw_counts=True, color_max=None, *,
+                 remove_background=False, target_range_m=None, background_range_m=None):
     if color_max is not None and (not np.isfinite(color_max) or color_max <= 0):
         raise ValueError('color-max must be a finite positive number')
     directory = Path(directory)
     settings = json.loads((directory / 'lidar-settings.json').read_text())
     profiles = settings['profiles']
     profile, config = profiles.get('measurement', profiles.get('waterfall')), settings['plot']
+    remove_background = remove_background or target_range_m is not None or background_range_m is not None
+    if remove_background and profile.get('kind') == 'background':
+        raise ValueError('Background subtraction requires a recording with range data')
     time_edges, range_edges, counts, histogram, selected_total, effective_window, interval = capture_histograms(
         directory, profile, config, start_s, end_s)
     if profile.get('kind') == 'background':
@@ -58,30 +63,57 @@ def plot_capture(directory, start_s=None, end_s=None, raw_counts=True, color_max
         print('PLOT', (directory / 'background.png').resolve(), flush=True)
         return
     start_s, end_s = interval
-    np.savetxt(directory / 'histogram.csv',
-               np.column_stack((range_edges[:-1], range_edges[1:], histogram,
-                                np.full(len(histogram), start_s), np.full(len(histogram), end_s))),
-               delimiter=',', header='range_start_m,range_end_m,photon_counts,interval_start_s,interval_end_s',
-               fmt=['%.12g', '%.12g', '%d', '%.12g', '%.12g'], comments='')
-    weighted = weight_counts(counts, range_edges[:-1])
-    np.savez(directory / 'waterfall.npz', time_edges_s=time_edges, range_edges_m=range_edges,
-             counts=counts, counts_over_r4=weighted,
-             histogram_counts=histogram, histogram_interval_s=[start_s, end_s],
-             integrated_counts=counts.sum(axis=0))
+    period_ps, tick_ps = capture_timing(directory, profile)
+    range_label = WRAPPED_RANGE_LABEL if period_ps is not None else 'Range (m), fixed reference calibration'
+    lower, upper = range_axis(config, period_ps, 20)
+    ranges = (range_edges[:-1] + range_edges[1:]) / 2 if period_ps is not None else range_edges[:-1]
+    weighted = weight_counts(counts, ranges)
+    integrated = counts.sum(axis=0)
+    suffix = '-background-subtracted' if remove_background else ''
+    csv_columns = [range_edges[:-1], range_edges[1:], histogram,
+                   np.full(len(histogram), start_s), np.full(len(histogram), end_s)]
+    csv_header = 'range_start_m,range_end_m,photon_counts,interval_start_s,interval_end_s'
+    csv_formats = ['%.12g', '%.12g', '%d', '%.12g', '%.12g']
+    extra_arrays, background_metadata = {}, {}
     values = counts if raw_counts else weighted
-    stem = "waterfall" if raw_counts else "waterfall-counts-over-r4"
-    color_label = "Photon counts per time/range bin" if raw_counts else "Photon counts / R⁴ per time/range bin (counts m⁻⁴)"
+    hist_values = histogram if raw_counts else weight_counts(histogram, ranges)
+    if remove_background:
+        exposure = range_bin_exposure(range_edges, profile, config, period_ps, tick_ps)
+        pulse_ns = settings.get('experiment', {}).get('laser_pulse_width_ns', 3.5)
+        guard_m = max(np.diff(range_edges)[0], pulse_ns * 1000 * METERS_PER_PS)
+        bins, target_m = background_bins(integrated, range_edges, exposure, guard_m,
+                                         target_m=target_range_m, band_m=background_range_m)
+        net = subtract_background(counts, exposure, bins)
+        net_histogram = subtract_background(histogram, exposure, bins)
+        values = net if raw_counts else weight_counts(net, ranges)
+        hist_values = net_histogram if raw_counts else weight_counts(net_histogram, ranges)
+        extra_arrays = dict(background_subtracted_counts=net, background_subtracted_histogram_counts=net_histogram,
+                            background_bins=bins, range_bin_exposure=exposure)
+        csv_columns.append(net_histogram)
+        csv_formats.append('%.12g')
+        csv_header += ',background_subtracted_counts'
+        background_metadata = dict(target_range_m=target_m, requested_range_m=background_range_m,
+                                   target_guard_m=guard_m if target_m is not None else None,
+                                   used_range_m=[range_edges[:-1][bins][0], range_edges[1:][bins][-1]],
+                                   used_bins=int(bins.sum()))
+    np.savetxt(directory / f'histogram{suffix}.csv', np.column_stack(csv_columns),
+               delimiter=',', header=csv_header, fmt=csv_formats, comments='')
+    np.savez(directory / f'waterfall{suffix}.npz', time_edges_s=time_edges, range_edges_m=range_edges,
+             counts=counts, counts_over_r4=weighted, histogram_counts=histogram,
+             histogram_interval_s=[start_s, end_s], integrated_counts=integrated, **extra_arrays)
+    stem = ('waterfall' if raw_counts else 'waterfall-counts-over-r4') + suffix
+    quantity = 'Net photon counts' if remove_background else 'Photon counts'
+    color_label = (f'{quantity} per time/range bin' if raw_counts else
+                   f'{quantity} / R⁴ per time/range bin (counts m⁻⁴)')
     fig, (ax, hist_ax) = plt.subplots(1, 2, figsize=(15, 6), constrained_layout=True,
                                       gridspec_kw={"width_ratios": [1.5, 1]})
     mesh = ax.pcolormesh(time_edges, range_edges, np.ma.masked_less_equal(values.T, 0),
                         shading='flat', cmap='inferno',
-                        vmin=0 if color_max is not None else None, vmax=color_max)
+                        vmin=0 if remove_background or color_max is not None else None, vmax=color_max)
     ax.set_facecolor('#080510')
     fig.colorbar(mesh, ax=ax, label=color_label)
-    ax.set(xlabel='Elapsed acquisition time (s)', ylabel='Range (m), fixed reference calibration',
+    ax.set(xlabel='Elapsed acquisition time (s)', ylabel=range_label,
            title=f'CH{config["channel"]} continuous lidar waterfall\n{time_edges[-1]-time_edges[0]:g} s displayed; {effective_window:g} ms windows')
-    lower = config.get('range_axis_min_m', 0)
-    upper = config.get('waterfall_range_max_m', 20)
     ax.set_ylim(lower, upper)
     if lower < range_edges[0]:
         ax.axhspan(lower, range_edges[0], color='0.92', hatch='//', label='Outside selected range branch')
@@ -89,12 +121,15 @@ def plot_capture(directory, start_s=None, end_s=None, raw_counts=True, color_max
     ax.axvspan(start_s, end_s, facecolor='cyan', alpha=0.15)
     ax.axvline(start_s, color='cyan', linewidth=1)
     ax.axvline(end_s, color='cyan', linewidth=1)
-    hist_values = histogram if raw_counts else weight_counts(histogram, range_edges[:-1])
     hist_ax.stairs(hist_values, range_edges, color='#167c9c')
-    hist_ax.set(xlabel='Range (m), fixed reference calibration',
-                ylabel='Photon counts per range bin' if raw_counts else 'Photon counts / R⁴ (counts m⁻⁴)',
+    hist_ax.set(xlabel=range_label,
+                ylabel=f'{quantity} per range bin' if raw_counts else f'{quantity} / R⁴ (counts m⁻⁴)',
                 title=f'CH{config["channel"]} histogram: {start_s:g}–{end_s:g} s\n'
-                      f'{end_s-start_s:g} s integration', xlim=(lower, upper), ylim=(0, None))
+                      f'{end_s-start_s:g} s integration', xlim=(lower, upper))
+    if remove_background:
+        hist_ax.axhline(0, color='0.5', linewidth=.75)
+    else:
+        hist_ax.set_ylim(bottom=0)
     hist_ax.grid(alpha=.2)
     mark_incomplete(fig, directory)
     fig.savefig(directory / f'{stem}.png', dpi=180)
@@ -104,10 +139,19 @@ def plot_capture(directory, start_s=None, end_s=None, raw_counts=True, color_max
                     counts_plotted=int(counts.sum()), selected_channel_records=selected_total,
                     records_outside_plot=int(selected_total-counts.sum()),
                     time_axis='Elapsed acquisition seconds; hardware timestamp origin retained',
-                    window_durations_s=np.diff(time_edges).tolist(), color='raw counts, linear scale' if raw_counts else 'raw counts / range_m**4, linear scale',
+                    window_durations_s=np.diff(time_edges).tolist(),
+                    color='raw counts, linear scale' if raw_counts else 'raw counts / range_m**4, linear scale',
                     histogram_interval_s=[start_s, end_s], histogram_counts=int(histogram.sum()),
-                    background_subtracted=False, zero_counts='masked as dark background',
+                    background_subtracted=remove_background,
+                    zero_counts='masked as dark background',
                     partial_final_window='raw counts, not normalized by exposure duration')
+    if remove_background:
+        metadata.update(background=background_metadata, color=color_label + ', linear scale',
+                        zero_counts='nonpositive waterfall values masked as dark background',
+                        partial_final_window='net counts per window, without exposure normalization')
+    if period_ps is not None:
+        metadata.update(fold_period_ps=period_ps, range_ambiguity_m=period_ps * METERS_PER_PS,
+                        range_limits_m=list(ax.get_ylim()))
     (directory / f'{stem}-summary.json').write_text(json.dumps(metadata, indent=2)+'\n')
     print('PLOT', directory / f'{stem}.png', flush=True)
 
@@ -124,6 +168,13 @@ if __name__ == '__main__':
     colors.add_argument('--counts-over-r4', dest='raw_counts', action='store_false',
                         help='Divide photon counts by range to the fourth power')
     parser.add_argument('--color-max', type=float, help='Colorbar maximum; larger values saturate (default: automatic)')
+    parser.add_argument('--subtract-background', action='store_true',
+                        help='Estimate background beyond the strongest supported return and subtract it')
+    background = parser.add_mutually_exclusive_group()
+    background.add_argument('--target-range-m', type=float, metavar='DISTANCE',
+                            help='Subtract background beyond the specified target distance in meters')
+    background.add_argument('--background-range-m', type=float, nargs=2, metavar=('START', 'END'),
+                            help='Subtract background estimated in this range band in meters')
     args = parser.parse_args()
     directory = args.capture_directory
     if directory is None:
@@ -132,4 +183,9 @@ if __name__ == '__main__':
         directory = latest_capture(output)
         if directory is None:
             parser.error(f'No saved capture with detector data in {output}. Pass a capture directory explicitly.')
-    plot_capture(directory, args.start_seconds, args.end_seconds, args.raw_counts, args.color_max)
+    try:
+        plot_capture(directory, args.start_seconds, args.end_seconds, args.raw_counts, args.color_max,
+                     remove_background=args.subtract_background, target_range_m=args.target_range_m,
+                     background_range_m=args.background_range_m)
+    except ValueError as exc:
+        parser.error(str(exc))
