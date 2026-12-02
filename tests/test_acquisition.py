@@ -140,6 +140,60 @@ class LifecycleTests(unittest.TestCase):
             plot.assert_called_once_with(out, script='plot_waterfall.py')
             sleep.assert_called_once_with(.3)
 
+    def test_both_wet_sweep_modes_plot_returns_and_export_after_hardware_closes(self):
+        cases = [
+            ['--outlet-range-m', '2.7', '--far-m', '5', '--wind-port', '/dev/test'],
+            [],
+        ]
+        for args in cases:
+            with self.subTest(live=bool(args)), tempfile.TemporaryDirectory() as tmp:
+                settings, profile = load_settings('measurement', [*args, '--save-scan-replay'], moving=True)
+                settings['output_dir'] = tmp
+                self.assertEqual('wind_scan' in settings['motion'], bool(args))
+                self.assertTrue(settings['save_scan_replay'])
+                sn = Mock(deviceConfig={})
+                sn.getCountRates.return_value = np.array([10000000, 1])
+                preview, device, mount = MagicMock(), MagicMock(), MagicMock()
+                device.__enter__.return_value = (sn, Mock())
+                mount.__enter__.return_value = (Mock(), Mock())
+
+                def capture(sn, measurement, settings, profile, out, rates, **motion):
+                    (out / 'blocks').mkdir()
+                    (out / 'blocks/00000000.npz').touch()
+                    return {'stream': {'input_records': 0}, 'motion_complete': True}
+
+                def replay(command, *, env, check):
+                    preview.__exit__.assert_called_once()
+                    device.__exit__.assert_called_once()
+                    mount.__exit__.assert_called_once()
+                    out = Path(command[-1])
+                    plot.assert_called_once_with(out, script='plot_waterfall.py')
+                    self.assertEqual(command[-3:-1], ['-m', 'lidar_feedback.replay'])
+                    self.assertTrue(check)
+                    (out / 'scan-replay.gif').touch()
+
+                with (
+                    patch('acquisition.load_settings', return_value=(settings, profile)),
+                    patch('acquisition.preview_server', return_value=preview),
+                    patch('acquisition.device_session', return_value=device),
+                    patch('acquisition.record_mount', return_value=mount),
+                    patch('acquisition.events', side_effect=capture),
+                    patch('acquisition.check_rates'),
+                    patch('acquisition.check_acquisition',
+                          return_value={'measurement_description': {'NumRecs': 0}}),
+                    patch('acquisition.measurement_clock', return_value={}),
+                    patch('acquisition.time.sleep'),
+                    patch('acquisition.generate_plots') as plot,
+                    patch('acquisition.subprocess.run', side_effect=replay) as native,
+                    patch.dict('os.environ', LIDAR_RUNTIME_DIR=tmp, LIDAR_RUN_DIR=''),
+                ):
+                    acquisition.run('measurement', moving=True)
+
+                native.assert_called_once()
+                out = Path((Path(tmp) / 'latest-measurement.txt').read_text())
+                summary = json.loads((out / 'summary.json').read_text())
+                self.assertEqual(summary['scan_replay'], 'scan-replay.gif')
+
     def test_motion_dry_run_delegates_to_sweep_without_hardware(self):
         settings, profile = load_settings('measurement', ['--dry-run'], moving=True)
         with patch('acquisition.load_settings', return_value=(settings, profile)), patch('subprocess.run') as run, patch('acquisition.device_session') as device:

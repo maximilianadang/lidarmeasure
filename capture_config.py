@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parent
 
 _WIND_OPTIONS = (
     ('outlet_range_m', float, 'Slant range from the LiDAR to the outlet at zero'),
-    ('far_m', float, 'End distance downwind of the outlet in meters'),
-    ('near_m', float, 'Start distance downwind of the outlet in meters'),
+    ('far_m', float, 'End distance along the scan direction from the outlet in meters'),
+    ('near_m', float, 'Start distance along the scan direction from the outlet in meters'),
     ('wind_port', str, 'Thies anemometer serial device'),
     ('wind_baud', int, 'Thies anemometer baud rate'),
     ('wind_north_deg', float, 'Clockwise angle from the zero heading to sensor north'),
@@ -54,8 +54,8 @@ def _wind_scan_settings(args):
             raise ValueError('Wind scan requires ' + ', '.join(missing))
         wind = {}
     wind.update(overrides)
-    from mount_motion import downwind_module
-    return asdict(downwind_module().DownwindScanConfig(**wind))
+    from mount_motion import feedback_module
+    return asdict(feedback_module('downwind').DownwindScanConfig(**wind))
 
 
 def _apply_motion_timing(motion, args, settings_path, read_waypoints):
@@ -103,13 +103,19 @@ def load_settings(profile_name, argv=None, moving=False):
     parser.add_argument('--preview', action=argparse.BooleanOptionalAction, default=None,
                         help='Serve a live view of streaming returns for manual viewing')
     motion = settings.get('motion')
+    mount = settings.get('mount', {})
     if motion:
-        sys.path.insert(0, str((ROOT / settings['mount']['repo']).resolve()))
+        sys.path.insert(0, str((ROOT / mount['repo']).resolve()))
         from astromount_sequence import read_waypoints, add_arguments, controller_values, MOTION_FIELDS
         from astromount_config import FRAME, motion_defaults
         motion = settings['motion'] = {**motion_defaults(), **motion}
         add_arguments(parser, path_required=False, defaults=motion,
                       delta_help='Accumulate deltas from initial measured pointing and planned endpoints')
+        parser.add_argument('--stop-at-end', action='store_true',
+                            help='Stop the mount when the scheduled sweep duration elapses')
+        parser.add_argument('--save-scan-replay', action='store_true',
+                            help='Export a lidar-feedback simulation replay after capture and mount shutdown')
+        parser.add_argument('--forward-fixed-scan', action='store_true', help=argparse.SUPPRESS)
         _add_wind_scan_arguments(parser)
     elif profile_name == 'measurement' and not moving:
         timing = parser.add_mutually_exclusive_group()
@@ -123,15 +129,25 @@ def load_settings(profile_name, argv=None, moving=False):
         settings.setdefault('preview', {})['enabled'] = args.preview
     if motion:
         if 'targets' in motion or 'speed_deg_s' in motion: raise ValueError('Use sweep CSV input for lidarmove')
+        settings['save_scan_replay'] = args.save_scan_replay
         wind_scan = _wind_scan_settings(args)
         if wind_scan is not None:
             motion['wind_scan'] = wind_scan
         _apply_motion_timing(motion, args, path, read_waypoints)
+        if args.forward_fixed_scan and 'wind_scan' not in motion and not args.delta:
+            if any(abs(FRAME.forward(*FRAME.inverse(target['azimuth'], target['elevation']))[0]) >= 90
+                   for target in motion['targets']):
+                raise ValueError('Sweep CSV points outside the forward half of the outlet zero. '
+                                 'Regenerate the scan CSV before moving the mount.')
+            from mount_motion import feedback_module
+            geometry = feedback_module('scan_record').fixed_scan_geometry(motion)
+            if geometry is not None:
+                motion['fixed_scan'] = geometry
         motion.update(delta=args.delta, dry_run=args.dry_run, timeout_s=args.timeout,
-                      polarity=str(args.polarity.resolve()), driver='sweep.py')
+                      polarity=str(args.polarity.resolve()), driver='sweep.py', stop_at_end=args.stop_at_end)
         motion.update(controller_values(args))
-        settings['mount'].update(port=args.port, baseline=str(args.baseline.resolve()),
-                                 pitch_sign=FRAME.pitch_sign, yaw_sign=FRAME.yaw_sign)
+        mount.update(port=args.port, baseline=str(args.baseline.resolve()),
+                     pitch_sign=FRAME.pitch_sign, yaw_sign=FRAME.yaw_sign)
         if 'path' in motion:
             motion['sweep_argv'] = ['--path', motion['path'], '--timeout', str(args.timeout),
                                    '--port', args.port, '--baseline', str(args.baseline.resolve()),
@@ -140,6 +156,8 @@ def load_settings(profile_name, argv=None, moving=False):
             if args.dry_run: motion['sweep_argv'].append('--dry-run')
             for key in MOTION_FIELDS:
                 motion['sweep_argv'].extend(['--' + key.replace('_', '-'), str(motion[key])])
+    else:
+        mount.pop('baseline', None)  # Stationary logging resolves Astromount's active zero.
     profile = settings["profiles"][profile_name]
     if settings.get('motion'):
         from mount_motion import validate_motion

@@ -24,6 +24,24 @@ class MountRecordingTests(unittest.TestCase):
                 pass
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
+    def test_stationary_recording_snapshots_the_active_astromount_zero(self):
+        from contextlib import nullcontext
+        import json
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / 'astromount'
+            repo.mkdir()
+            (repo / 'old.json').write_text(json.dumps({'old': True}))
+            (repo / 'new.json').write_text(json.dumps({'new': True}))
+            settings = dict(mount=dict(enabled=True, repo=str(repo), baseline='old.json', interval_s=.1))
+            for name in ('old', 'new'):
+                (repo / 'config.json').write_text(json.dumps({'baseline': name + '.json'}))
+                out = Path(directory) / name
+                out.mkdir()
+                with patch('mount_recording.background', return_value=nullcontext(Mock())):
+                    with record_mount(settings, out):
+                        self.assertEqual(json.loads((out / 'mount-baseline.json').read_text()), {name: True})
+
     def test_helper_startup_failure_allows_recording_and_preserves_reason(self):
         from contextlib import contextmanager
         import json

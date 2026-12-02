@@ -4,15 +4,15 @@ import math
 import sys
 from contextlib import ExitStack
 from dataclasses import asdict
+from importlib import import_module
 from pathlib import Path
 
 
-def downwind_module():
+def feedback_module(name):
     source = str(Path(__file__).resolve().parents[1] / 'lidar-feedback' / 'src')
     if source not in sys.path:
         sys.path.insert(0, source)
-    from lidar_feedback import downwind
-    return downwind
+    return import_module(f'lidar_feedback.{name}')
 
 
 def validate_motion(motion):
@@ -79,12 +79,15 @@ def run_motion(out, config, reference, frame, stop):
                                     positive_directions=motion['positive_directions'], port=config['port'],
                                     wind_scan=motion.get('wind_scan')),
                                path=out / 'logs/sweep.jsonl') as log, ExitStack() as inputs:
-                    kwargs = {}
+                    kwargs = {'stop_at_end': True} if motion.get('stop_at_end') else {}
                     if 'wind_scan' in motion:
-                        downwind = downwind_module()
+                        downwind = feedback_module('downwind')
                         wind = downwind.DownwindScanConfig(**motion['wind_scan'])
                         durations = [point[2] for point in waypoints]
                         kwargs['target_at'] = inputs.enter_context(downwind.wind_targets(wind, durations, stop, log))
+                    elif 'fixed_scan' in motion:
+                        durations = [point[2] for point in waypoints]
+                        kwargs['target_at'] = feedback_module('scan').FixedSweep(durations=durations, **motion['fixed_scan'])
                     if stop.is_set(): return
                     (out / 'motion-started').touch()
                     print('MOTION starting after verified acquisition batch', flush=True)

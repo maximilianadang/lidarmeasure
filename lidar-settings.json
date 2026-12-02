@@ -53,7 +53,6 @@
   "mount": {
     "enabled": true,
     "repo": "../astromount",
-    "baseline": "baseline-2026-09-11-1032.json",
     "port": "/dev/serial/by-id/usb-ZWO_Systems_ZWO_Device_123456-if00",
     "interval_s": 0.1,
     "pitch_sign": 1,
