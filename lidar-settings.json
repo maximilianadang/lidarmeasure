@@ -62,7 +62,7 @@
     "yaw_sign": -1
   },
   "preview": {
-    "enabled": true,
+    "enabled": false,
     "port": 8766,
     "ssh_target": "dusty@ubuntu.local",
     "refresh_ms": 500

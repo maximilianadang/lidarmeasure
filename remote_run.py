@@ -1,4 +1,4 @@
-"""Run the hardware launcher on Dusty and open its preview on this computer."""
+"""Run the hardware launcher on Dusty and forward an optional preview port."""
 import getpass
 import os
 from pathlib import Path
@@ -19,7 +19,7 @@ REMOTE_REPO = 'workspace/terraforming_mars/lidarmeasure'
 PREVIEW_PORT = re.compile(re.escape(PREVIEW_READY.encode()) + rb'(\d+)(?:\s|$)')
 
 
-def open_preview(port, target, control_socket):
+def forward_preview(port, target, control_socket):
     url = f'http://{PREVIEW_HOST}:{port}'
     forward = ['ssh', '-fM', '-S', control_socket, '-o', 'BatchMode=yes',
                '-o', 'ConnectTimeout=5', *preview_forward_args(port, target)]
@@ -30,13 +30,6 @@ def open_preview(port, target, control_socket):
               file=sys.stderr, flush=True)
         return
     print(f'Local live preview: {url}', flush=True)
-    try:
-        # Use a separate process so browser startup cannot hold up SSH output or shutdown.
-        subprocess.Popen([sys.executable, '-m', 'webbrowser', '-t', url],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-    except OSError as error:
-        print(f'Could not open your browser automatically. Open {url} manually. {error}',
-              file=sys.stderr, flush=True)
 
 
 def main(args):
@@ -62,7 +55,7 @@ def main(args):
                 sys.stdout.buffer.flush()
                 ready = PREVIEW_PORT.match(line)
                 if ready and preview is None:
-                    preview = Thread(target=open_preview, args=(int(ready[1]), target, control_socket))
+                    preview = Thread(target=forward_preview, args=(int(ready[1]), target, control_socket))
                     preview.start()
             return process.wait()
         finally:

@@ -49,7 +49,7 @@ def publish(out, delay_ps, channels, profile, channel, batch, elapsed=None):
 @contextmanager
 def preview_server(settings, out):
     config = settings.get('preview', {})
-    if not config.get('enabled', True):
+    if not config.get('enabled', False):
         yield False
         return
     port = config.get('port', 8765)

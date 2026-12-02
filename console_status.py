@@ -7,6 +7,7 @@ import threading
 import time
 
 START = re.compile(r"MH_StartMeas:\s+\d+\s+(\d+)")
+STOP_CONDITION = re.compile(r'STARTING acquisition: (until [^;]+);')
 VENDOR = re.compile(r'\d{6}_\d{2}:\d{2}:\d{2}\.\d+ (DEB|INF|DEV) ')
 STOP = re.compile(r"MH_StopMeas:|ACQUISITION FINISHED")
 
@@ -33,7 +34,7 @@ def relay(source, destination, timer_destination=None):
     started = None
     duration = 0
     last_second = -1
-    open_ended = False
+    stop_condition = None
     while True:
         try:
             line = messages.get(timeout=0.1)
@@ -42,7 +43,9 @@ def relay(source, destination, timer_destination=None):
             clear_timer('\n')
             break
         if line:
-            if 'STARTING acquisition:' in line: open_ended = 'until motion completes' in line
+            if 'STARTING acquisition:' in line:
+                condition = STOP_CONDITION.search(line)
+                stop_condition = condition[1] if condition else None
             if VENDOR.search(line) and not (START.search(line) or STOP.search(line)): continue
             if timer_visible:
                 clear_timer()
@@ -50,20 +53,20 @@ def relay(source, destination, timer_destination=None):
             destination.write(line)
             match = START.search(line)
             if match:
-                duration = float('inf') if open_ended else int(match.group(1)) / 1000
-                duration_label = 'motion completion' if open_ended else f'{duration:g} s'
+                duration = float('inf') if stop_condition else int(match.group(1)) / 1000
+                duration_suffix = '' if stop_condition else f' / {duration:g}'
                 started = time.monotonic()
                 last_second = -1
                 destination.write(
                     "\n\033[0m" + "=" * 68 + "\n"
                     "                 MEASUREMENT START NOW\n"
-                    f"                 Duration: {'until motion completes' if open_ended else f'{duration:g} seconds'}\n"
+                    f"                 Duration: {stop_condition or f'{duration:g} seconds'}\n"
                     "                 Timer follows receipt of MH_StartMeas\n"
                     + "=" * 68 + "\n\n"
                 )
             elif STOP.search(line) and started is not None:
                 elapsed = min(time.monotonic() - started, duration)
-                destination.write(f"MEASUREMENT TIMER STOPPED: {elapsed:.1f} / {duration_label}\n")
+                destination.write(f"MEASUREMENT TIMER STOPPED: {elapsed:.1f}{duration_suffix} s\n")
                 started = None
         if started is not None:
             elapsed = min(time.monotonic() - started, duration)
@@ -71,11 +74,11 @@ def relay(source, destination, timer_destination=None):
             if second != last_second or elapsed >= duration:
                 if inline:
                     destination.flush()
-                    timer_destination.write(f'\r\033[2K>>> MEASUREMENT: {elapsed:.1f} / {duration_label} elapsed <<<')
+                    timer_destination.write(f'\r\033[2K>>> MEASUREMENT: {elapsed:.1f}{duration_suffix} s elapsed <<<')
                     timer_destination.flush()
                     timer_visible = True
                 else:
-                    destination.write(f'>>> MEASUREMENT: {elapsed:.1f} / {duration_label} elapsed <<<\n')
+                    destination.write(f'>>> MEASUREMENT: {elapsed:.1f}{duration_suffix} s elapsed <<<\n')
                 last_second = second
             if elapsed >= duration:
                 clear_timer('\n')

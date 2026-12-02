@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import signal
 import sys
 import threading
 import time
@@ -89,8 +90,11 @@ def main(out):
     frame = Pointing(pitch_sign=config['pitch_sign'], yaw_sign=config['yaw_sign'])
     stop = threading.Event()
     if config.get('motion'):
-        import signal
-        for sig in (signal.SIGINT, signal.SIGTERM): signal.signal(sig, lambda *_: stop.set())
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, lambda *_: stop.set())
+    else:
+        # The recorder handles Ctrl+C and signals this helper over stdin after the final drain.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
     def wait_for_parent():
         sys.stdin.readline()
         stop.set()

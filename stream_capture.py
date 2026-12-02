@@ -72,10 +72,15 @@ def stream_events(sn, measurement, settings, profile, out, rates, check_health=N
     overruns = OverrunMonitor(out)
     stop_reason = None
     try:
-        open_ended = bool(settings.get('motion')) and check_health is not None
-        requested = 'until motion completes' if open_ended else f'{profile["duration_ms"] / 1000:g} s requested'
+        duration_ms = profile['duration_ms']
+        if settings.get('motion') and check_health is not None:
+            acquisition_ms, requested = 0, 'until motion completes'
+        elif duration_ms is None:
+            acquisition_ms, requested = 0, 'until Ctrl+C'
+        else:
+            acquisition_ms, requested = duration_ms, f'{duration_ms / 1000:g} s requested'
         print(f'STARTING acquisition: {requested}; waiting for hardware and buffered events', flush=True)
-        if not measurement.startBlock(acqTime=0 if open_ended else profile['duration_ms'], size=capacity, savePTU=profile['save_ptu']):
+        if not measurement.startBlock(acqTime=acquisition_ms, size=capacity, savePTU=profile['save_ptu']):
             raise RuntimeError('Continuous block acquisition failed')
         while True:
             overruns.check()
@@ -112,7 +117,8 @@ def stream_events(sn, measurement, settings, profile, out, rates, check_health=N
             # Read once more after isFinished becomes true; this iteration is that final drain.
             progress['wall_elapsed_s'] = now-started
             if finished:
-                if stop_reason is None: progress['elapsed_s'] = profile['duration_ms'] / 1000
+                if stop_reason is None and acquisition_ms:
+                    progress['elapsed_s'] = acquisition_ms / 1000
                 else:
                     progress['elapsed_s'] = max(progress['elapsed_s'], now-started)
                 duration = progress['elapsed_s']
@@ -120,10 +126,13 @@ def stream_events(sn, measurement, settings, profile, out, rates, check_health=N
                 atomic_json(out / 'stream-progress.json', progress, sync=False)
                 print('ACQUISITION STOPPED; finishing processing of saved batches', flush=True)
                 update_processing(processor.flush(duration))
+                if duration_ms is None and progress['elapsed_s'] >= duration:
+                    # Keep the final photon inside the saved plot's exclusive time bound.
+                    progress['elapsed_s'] += 1e-9
                 progress['elapsed_s'] = max(duration, progress['elapsed_s'])
                 progress['motion_ready'] = False
                 progress['status'] = 'stopped' if stop_reason else 'acquired'
-                progress['stop_reason'] = stop_reason or 'duration'
+                progress['stop_reason'] = stop_reason or ('duration' if acquisition_ms else 'device')
                 atomic_json(out / 'stream-progress.json', progress)
                 print(f'ACQUISITION FINISHED ({progress["stop_reason"]}): {progress["records"]} detector events saved', flush=True)
                 break
