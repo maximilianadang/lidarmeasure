@@ -9,7 +9,8 @@ import numpy as np
 import matplotlib
 matplotlib.use('Agg')
 from matplotlib import pyplot as plt
-from histogram_data import capture_histograms
+from histogram_data import capture_histograms, capture_period_ps
+from range_transform import WRAPPED_RANGE_LABEL, range_axis
 
 
 def plot_motion(directory, start_s=None, end_s=None, color_max=None):
@@ -41,7 +42,9 @@ def plot_motion(directory, start_s=None, end_s=None, color_max=None):
     az, el = [np.interp(centers, mt, values, left=np.nan, right=np.nan) for values in angles.T]
     selected = np.isfinite(el)
     selected_az = np.isfinite(az)
-    lower, upper = config.get('range_axis_min_m', 0), config.get('waterfall_range_max_m', 50)
+    period_ps = capture_period_ps(directory, profile)
+    lower, upper = range_axis(config, period_ps, 50)
+    range_label = WRAPPED_RANGE_LABEL if period_ps is not None else 'Range (m)'
     visible = (ranges >= lower) & (ranges <= upper) if upper is not None else ranges >= lower
     fig = plt.figure(figsize=(18, 7), layout='constrained')
     gs = fig.add_gridspec(3, 3, width_ratios=[2, 1, 1])
@@ -51,9 +54,9 @@ def plot_motion(directory, start_s=None, end_s=None, color_max=None):
 
     mesh = waterfall.pcolormesh(t, r, counts.T, cmap='inferno', vmin=0, vmax=color_max, rasterized=True)
     fig.colorbar(mesh, ax=waterfall, label='Photon counts per time/range bin')
-    waterfall.set(xlabel='Acquisition time (s)', ylabel='Range (m)', ylim=(lower, upper), title='Full recording')
+    waterfall.set(xlabel='Acquisition time (s)', ylabel=range_label, ylim=(lower, upper), title='Full recording')
     hist.stairs(histogram, r)
-    hist.set(xlabel='Range (m)', ylabel='Photon counts', xlim=(lower, upper), title=f'Histogram: {interval[0]:g}–{interval[1]:g} s')
+    hist.set(xlabel=range_label, ylabel='Photon counts', xlim=(lower, upper), title=f'Histogram: {interval[0]:g}–{interval[1]:g} s')
 
     if selected.any() and visible.any():
         theta, radius = np.meshgrid(np.deg2rad(el[selected]), ranges[visible], indexing='ij')

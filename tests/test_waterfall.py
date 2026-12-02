@@ -1,9 +1,37 @@
 import unittest
 import numpy as np
 from histogram_data import Summary, capture_histograms
+from range_transform import METERS_PER_PS, t2_period_ps
 
 
 class WaterfallTests(unittest.TestCase):
+    def test_raw_t2_uniform_background_stays_flat_at_sync_boundary(self):
+        profile = dict(duration_ms=1000, window_ms=100, bin_width_ps=800, raw_t2=True)
+        period = t2_period_ps(profile, 10000020, 80)
+        self.assertEqual(period, 100000)
+        config = dict(channel=1, reference_distance_m=0, reference_delay_ns=38, delay_window_ns=[0, 960])
+        summary = Summary(profile, config, period)
+        delays = np.arange(0, period, 80)
+        summary.add(np.zeros_like(delays), delays, np.ones_like(delays))
+        np.testing.assert_array_equal(summary.histogram, np.full(125, 10))
+        self.assertEqual(summary.total, 1250)
+
+    def test_wrapped_calibration_keeps_early_echo_and_applies_raw_delay_gate(self):
+        profile = dict(duration_ms=1000, window_ms=100, bin_width_ps=800, raw_t2=True)
+        config = dict(channel=1, reference_distance_m=9.75, reference_delay_ns=98.7, delay_window_ns=[0, 960])
+        near, fixed, excluded = 36720, 98720, 960000
+        for rate in (10000020, 1000000):
+            with self.subTest(rate=rate):
+                period = t2_period_ps(profile, rate, 80)
+                summary = Summary(profile, config, period)
+                summary.add(np.zeros(3), np.array([near, fixed, excluded]), np.ones(3))
+                self.assertAlmostEqual(summary.re[-1], period * METERS_PER_PS)
+                self.assertEqual(summary.total, 3)
+                self.assertEqual(summary.histogram.sum(), 2)
+                for distance in (.46, 9.75):
+                    index = np.searchsorted(summary.re, distance, side='right') - 1
+                    self.assertEqual(summary.histogram[index], 1)
+
     def test_boundaries_empty_windows_and_count_conservation(self):
         profile = dict(duration_ms=350, window_ms=100, expected_bin_width_ps=80)
         config = dict(channel=1, reference_distance_m=18.3, reference_delay_ns=58.4,

@@ -24,7 +24,7 @@ def preview_forward_args(port, target):
             f'{PREVIEW_HOST}:{port}:{PREVIEW_HOST}:{port}', '--', target]
 
 
-def publish(out, delay_ps, channels, profile, channel, batch, elapsed=None):
+def publish(out, delay_ps, channels, profile, channel, batch, elapsed=None, *, config=None, period_ps=None):
     import numpy as np
     background = profile.get('kind') == 'background'
     if background:
@@ -32,6 +32,13 @@ def publish(out, delay_ps, channels, profile, channel, batch, elapsed=None):
         limit = profile.get('preview_max_events', 10000)
         snapshot = dict(batch=batch, channel=channel, event_times_s=events[-limit:].tolist(),
                         total_events=len(events), omitted_events=max(0, len(events)-limit))
+    elif period_ps is not None:
+        from range_transform import wrapped_bin_indices, wrapped_range_edges
+        width = profile['bin_width_ps']
+        edges = wrapped_range_edges(width, period_ps)
+        indices = wrapped_bin_indices(delay_ps[channels == channel], config, width, period_ps)
+        counts = np.bincount(indices[indices >= 0], minlength=len(edges)-1)
+        snapshot = dict(batch=batch, channel=channel, range_edges_m=edges.tolist(), counts=counts.tolist())
     else:
         width = profile.get('bin_width_ps', profile.get('expected_bin_width_ps'))
         bins = profile.get('num_bins', 1200)

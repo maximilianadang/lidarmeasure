@@ -32,8 +32,9 @@ function draw(){
   return;
  }
 
- const lo=p.range_axis_min_m??0,hi=p.waterfall_range_max_m??20;
- const range=i=>p.reference_distance_m+(i*latest.bin_width_ps/1000-p.reference_delay_ns)*1e-9*299792458/2;
+ const edges=latest.range_edges_m,lo=p.range_axis_min_m??0;
+ const hi=Math.min(p.waterfall_range_max_m??20,edges?.at(-1)??Infinity);
+ const range=i=>edges?edges[i]:p.reference_distance_m+(i*latest.bin_width_ps/1000-p.reference_delay_ns)*1e-9*299792458/2;
  let maximum=1;
  for(let i=0;i<latest.counts.length;i++)if(range(i)>=lo&&range(i)<=hi)maximum=Math.max(maximum,latest.counts[i]);
  ctx.font='14px system-ui';ctx.lineWidth=1;
@@ -43,7 +44,7 @@ function draw(){
   ctx.fillStyle='#41596b';ctx.textAlign='right';ctx.fillText((maximum*j/5).toFixed(0),left-8,y+5);
   ctx.textAlign='center';ctx.fillText((lo+(hi-lo)*j/5).toFixed(1),x,bottom+24);
  }
- ctx.fillText('Range (m)',(left+right)/2,h-8);
+ ctx.fillText(edges?'Calibrated range within one SYNC period (m)':'Range (m)',(left+right)/2,h-8);
  ctx.save();ctx.translate(16,(top+bottom)/2);ctx.rotate(-Math.PI/2);ctx.fillText('Photon counts',0,0);ctx.restore();
  ctx.save();ctx.beginPath();ctx.rect(left,top,right-left,bottom-top);ctx.clip();ctx.strokeStyle='#0078a8';ctx.lineWidth=1.5;ctx.beginPath();
  for(let i=0;i<latest.counts.length;i++){
