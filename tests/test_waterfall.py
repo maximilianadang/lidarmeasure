@@ -65,6 +65,32 @@ if __name__ == '__main__':
 
 
 class SavedCaptureTests(unittest.TestCase):
+    def test_replot_rebins_saved_delays_with_the_measured_sync_period(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        profile = dict(duration_ms=1000, window_ms=100, bin_width_ps=800, raw_t2=True)
+        config = dict(channel=1, reference_distance_m=0, reference_delay_ns=38,
+                      delay_window_ns=[0, 960], histogram_interval={'start_s': 0, 'duration_s': 1})
+        events = dict(elapsed_s=np.array([.1, .2, .3, .4]),
+                      delay_ps=np.array([38000, 18000, 118000, 97040]), channels=np.ones(4))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path/'blocks').mkdir()
+            np.savez(path/'blocks'/'00000000.npz', **events)
+            prior = Summary(profile, config)
+            prior.add(events['elapsed_s'], events['delay_ps'], events['channels'])
+            prior.save(path, 1)
+            (path/'stream-progress.json').write_text(json.dumps(dict(elapsed_s=1, blocks=1)))
+            (path/'summary.json').write_text(json.dumps({
+                'sync_rate_for_timestamps_hz': 10000020, 'config': {'BaseResolution': 80},
+            }))
+            _, edges, counts, histogram, *_ = capture_histograms(path, profile, config)
+            np.testing.assert_allclose(edges[[0, -1]], [0, 100000 * METERS_PER_PS])
+            np.testing.assert_array_equal(np.flatnonzero(histogram), [0, 73, 100])
+            np.testing.assert_array_equal(histogram[histogram > 0], [1, 1, 2])
+            self.assertEqual(counts.sum(), 4)
+
     def test_exact_interval_with_condensed_overview_and_both_formats(self):
         import json
         import tempfile

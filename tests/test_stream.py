@@ -65,6 +65,23 @@ class StreamingTests(unittest.TestCase):
             m.stopMeasure.assert_called_once()
             self.assertEqual(result['records'],3)
 
+    def test_user_stop_signals_active_mount_before_stopping_and_draining_lidar(self):
+        import signal
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            m = self.measurement()
+            stop_motion = Mock()
+            m.stopMeasure.side_effect = stop_motion.assert_called_once
+            with patch('stream_capture.time.sleep', side_effect=lambda _: signal.raise_signal(signal.SIGINT)), \
+                 patch('stream_capture.shutil.disk_usage', return_value=Mock(free=10**12)):
+                result = stream_events(Mock(deviceConfig={'Resolution': 80}), m,
+                                       {'motion': {'targets': [{'duration_s': 30}]}},
+                                       self.profile(), out, [10000000, 1],
+                                       check_health=Mock(return_value=False), stop_motion=stop_motion)
+            self.assertEqual(result['stream']['stop_reason'], 'user')
+            self.assertEqual(result['records'], 3)
+            m.stopMeasure.assert_called_once()
+
     def test_motion_completion_stops_and_drains_without_fixed_duration(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp); m = self.measurement()

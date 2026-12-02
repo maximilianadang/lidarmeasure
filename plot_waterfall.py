@@ -35,9 +35,11 @@ def latest_capture(output):
 
 
 def plot_capture(directory, start_s=None, end_s=None, raw_counts=True, color_max=None, *,
-                 remove_background=False, target_range_m=None, background_range_m=None):
+                 remove_background=False, target_range_m=None, background_range_m=None, range_m=None):
     if color_max is not None and (not np.isfinite(color_max) or color_max <= 0):
         raise ValueError('color-max must be a finite positive number')
+    if range_m is not None and (not np.isfinite(range_m).all() or range_m[0] >= range_m[1]):
+        raise ValueError('--range-m requires finite, increasing limits')
     directory = Path(directory)
     settings = json.loads((directory / 'lidar-settings.json').read_text())
     profiles = settings['profiles']
@@ -45,6 +47,8 @@ def plot_capture(directory, start_s=None, end_s=None, raw_counts=True, color_max
     remove_background = remove_background or target_range_m is not None or background_range_m is not None
     if remove_background and profile.get('kind') == 'background':
         raise ValueError('Background subtraction requires a recording with range data')
+    if range_m is not None and profile.get('kind') == 'background':
+        raise ValueError('Background recordings have no distance axis')
     time_edges, range_edges, counts, histogram, selected_total, effective_window, interval = capture_histograms(
         directory, profile, config, start_s, end_s)
     if profile.get('kind') == 'background':
@@ -65,7 +69,7 @@ def plot_capture(directory, start_s=None, end_s=None, raw_counts=True, color_max
     start_s, end_s = interval
     period_ps, tick_ps = capture_timing(directory, profile)
     range_label = WRAPPED_RANGE_LABEL if period_ps is not None else 'Range (m), fixed reference calibration'
-    lower, upper = range_axis(config, period_ps, 20)
+    lower, upper = range_axis(config, period_ps, 20) if range_m is None else range_m
     ranges = (range_edges[:-1] + range_edges[1:]) / 2 if period_ps is not None else range_edges[:-1]
     weighted = weight_counts(counts, ranges)
     integrated = counts.sum(axis=0)
@@ -135,6 +139,7 @@ def plot_capture(directory, start_s=None, end_s=None, raw_counts=True, color_max
     fig.savefig(directory / f'{stem}.png', dpi=180)
     plt.close(fig)
     metadata = dict(color_max_requested=color_max, color_limits=list(mesh.get_clim()),
+                    range_limits_m=list(ax.get_ylim()),
                     effective_window_ms=effective_window, requested_window_ms=profile['window_ms'], reference_calibration=config, windows=len(time_edges)-1,
                     counts_plotted=int(counts.sum()), selected_channel_records=selected_total,
                     records_outside_plot=int(selected_total-counts.sum()),
@@ -150,8 +155,7 @@ def plot_capture(directory, start_s=None, end_s=None, raw_counts=True, color_max
                         zero_counts='nonpositive waterfall values masked as dark background',
                         partial_final_window='net counts per window, without exposure normalization')
     if period_ps is not None:
-        metadata.update(fold_period_ps=period_ps, range_ambiguity_m=period_ps * METERS_PER_PS,
-                        range_limits_m=list(ax.get_ylim()))
+        metadata.update(fold_period_ps=period_ps, range_ambiguity_m=period_ps * METERS_PER_PS)
     (directory / f'{stem}-summary.json').write_text(json.dumps(metadata, indent=2)+'\n')
     print('PLOT', directory / f'{stem}.png', flush=True)
 
@@ -168,6 +172,8 @@ if __name__ == '__main__':
     colors.add_argument('--counts-over-r4', dest='raw_counts', action='store_false',
                         help='Divide photon counts by range to the fourth power')
     parser.add_argument('--color-max', type=float, help='Colorbar maximum; larger values saturate (default: automatic)')
+    parser.add_argument('--range-m', type=float, nargs=2, metavar=('MIN', 'MAX'),
+                        help='Distance limits in meters for waterfall and histogram (default: saved settings)')
     parser.add_argument('--subtract-background', action='store_true',
                         help='Estimate background beyond the strongest supported return and subtract it')
     background = parser.add_mutually_exclusive_group()
@@ -186,6 +192,6 @@ if __name__ == '__main__':
     try:
         plot_capture(directory, args.start_seconds, args.end_seconds, args.raw_counts, args.color_max,
                      remove_background=args.subtract_background, target_range_m=args.target_range_m,
-                     background_range_m=args.background_range_m)
+                     background_range_m=args.background_range_m, range_m=args.range_m)
     except ValueError as exc:
         parser.error(str(exc))

@@ -1,5 +1,5 @@
 """Read-only native astromount sampling alongside the emulated lidar process."""
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 import hashlib
 import json
 import math
@@ -54,11 +54,21 @@ def record_mount(settings, out):
         def check_health():
             if process.poll() is not None: raise RuntimeError('Mount helper exited during acquisition; see logs/mount.log')
             return (out / 'motion-complete').exists()
+        stop_requested = False
+
+        def request_stop():
+            nonlocal stop_requested
+            stop_requested = True
+            if process.poll() is None:
+                with suppress(BrokenPipeError):
+                    process.stdin.write('\n')
+                    process.stdin.flush()
+
         try:
-            yield check_health
+            yield check_health, request_stop
         finally:
-            # Acquisition owns only the start gate; explicit interruption still stops the experiment.
-            if sys.exc_info()[0] not in (KeyboardInterrupt, SystemExit) and (out / 'motion-started').exists():
+            # A capture fault may leave the independent sweep running. Explicit stop cancels it.
+            if not stop_requested and sys.exc_info()[0] not in (KeyboardInterrupt, SystemExit) and (out / 'motion-started').exists():
                 if not (out / 'motion-complete').exists() and process.poll() is None:
                     print('Acquisition ended; waiting for the independent mount sequence to finish', flush=True)
                 while not (out / 'motion-complete').exists() and process.poll() is None:

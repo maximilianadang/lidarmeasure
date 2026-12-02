@@ -32,7 +32,7 @@ class OverrunMonitor:
                 raise RuntimeError('snAPI buffer overflow: events were dropped; recording stopped, saved data will be plotted as incomplete')
 
 
-def stream_events(sn, measurement, settings, profile, out, rates, check_health=None):
+def stream_events(sn, measurement, settings, profile, out, rates, check_health=None, *, stop_motion=None):
     background = profile.get('kind') == 'background'
     t2 = profile.get('mode', 'T3') == 'T2'
     resolution = float(profile['bin_width_ps']) if t2 else float(sn.deviceConfig['Resolution'])
@@ -40,8 +40,15 @@ def stream_events(sn, measurement, settings, profile, out, rates, check_health=N
         raise RuntimeError(f'Unexpected resolution: {resolution} ps')
     capacity = profile['max_records']
     interval = profile['poll_ms'] / 1000
-    if sum(rates if t2 else rates[1:]) * interval * 2 >= capacity:
-        raise RuntimeError('Insufficient block capacity for the measured rate and poll interval')
+    required_records = sum(rates if t2 else rates[1:]) * interval * 2
+    if required_records >= capacity:
+        mode = 'T2' if t2 else 'T3'
+        detail = (f'{mode} at a {profile["poll_ms"]} ms poll interval needs more than '
+                  f'{required_records:,.0f} buffered records for 2× headroom. '
+                  f'The buffer holds {capacity:,}.')
+        if t2 and rates[0]:
+            detail += ' T2 records every SYNC pulse. Recheck the input with ./run-python probe.py --rates.'
+        raise RuntimeError(detail)
     reserve = profile['min_free_disk_gb'] * 1e9
     if shutil.disk_usage(out).free < reserve: raise RuntimeError('Free disk space is below min_free_disk_gb')
     (out / 'blocks').mkdir()
@@ -90,6 +97,8 @@ def stream_events(sn, measurement, settings, profile, out, rates, check_health=N
                 stop_reason = 'user' if stopping else 'motion_complete'
                 progress.update(motion_ready=False, status='stopping')
                 atomic_json(out / 'stream-progress.json', progress, sync=False)
+                if stopping and stop_motion is not None:
+                    stop_motion()
                 measurement.stopMeasure()
             finished = measurement.isFinished()
             read_started = time.monotonic()

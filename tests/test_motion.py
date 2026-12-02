@@ -26,6 +26,26 @@ class MotionTests(unittest.TestCase):
         settings, _ = load_settings('measurement', ['--deadband', '.02'], moving=True)
         self.assertEqual(settings['motion']['deadband'], .02)
 
+    def test_inline_wind_scan_uses_flags_without_reading_a_waypoint_csv(self):
+        from capture_config import load_settings
+        args = ['--outlet-range-m', '20', '--near-m', '2', '--far-m', '15',
+                '--wind-port', '/dev/test', '--wind-north-deg', '90',
+                '--approach-s', '3', '--traverse-s', '30']
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'settings.json'
+            original = Path(__file__).resolve().parents[1] / 'motion-settings.json'
+            config.write_text(json.dumps({'extends': str(original), 'motion': {'path': 'missing.csv'}}))
+            settings, profile = load_settings('measurement', ['--settings', str(config), *args], moving=True)
+        motion = settings['motion']
+        self.assertNotIn('path', motion)
+        self.assertEqual([row['duration_s'] for row in motion['targets']], [3, 30])
+        self.assertEqual(profile['duration_ms'], 33000)
+        self.assertEqual(motion['wind_scan']['outlet_range_m'], 20)
+        self.assertEqual(motion['wind_scan']['near_m'], 2)
+        self.assertEqual(motion['wind_scan']['far_m'], 15)
+        self.assertEqual(motion['wind_scan']['wind_port'], '/dev/test')
+        self.assertEqual(motion['wind_scan']['wind_north_deg'], 90)
+
     def test_readiness_requires_valid_running_batch(self):
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp);p=out/'stream-progress.json'

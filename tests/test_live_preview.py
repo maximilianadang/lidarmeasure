@@ -7,6 +7,22 @@ from live_preview import publish
 
 
 class PreviewTests(unittest.TestCase):
+    def test_preview_and_saved_plot_use_the_same_folded_range_bins(self):
+        from histogram_data import Summary
+
+        profile = dict(duration_ms=1000, window_ms=100, bin_width_ps=800, num_bins=125, raw_t2=True)
+        plot = dict(channel=1, reference_distance_m=0, reference_delay_ns=38, delay_window_ns=[0, 100])
+        delay = np.array([0, 18000, 38000, 97000])
+        channels = np.ones(len(delay))
+        summary = Summary(profile, plot, period_ps=100000)
+        summary.add(np.full(len(delay), .5), delay, channels)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            publish(out, delay, channels, profile, 1, 0, config=plot, period_ps=100000)
+            snapshot = json.loads((out/'preview.json').read_text())
+        np.testing.assert_array_equal(snapshot['counts'], summary.histogram)
+        np.testing.assert_array_equal(snapshot['range_edges_m'], summary.re)
+
     def test_replaces_snapshot_without_accumulating_batches(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

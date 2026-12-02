@@ -2,8 +2,6 @@
   "device_serial": "1052684",
   "system_ini": "system.ini",
   "device_ini": "device.ini",
-  "expected_sync_rate_hz": 1000000,
-  "sync_rate_tolerance_hz": 100000,
   "profiles": {
     "vendor-demo": {
       "mode": "T2",

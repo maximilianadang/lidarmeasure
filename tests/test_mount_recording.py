@@ -46,6 +46,24 @@ class MountRecordingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'acquisition failure'):
                     with record_mount(settings, out): raise ValueError('acquisition failure')
 
+    def test_explicit_stop_signals_mount_and_skips_wait_for_normal_completion(self):
+        from contextlib import nullcontext
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / 'baseline.json').write_text('{}')
+            (out / 'polarity.json').write_text('{"positive_directions": ["west", "south"]}')
+            (out / 'motion-started').touch()
+            process = Mock()
+            process.poll.return_value = None
+            settings = dict(mount=dict(enabled=True, repo=str(out), baseline='baseline.json', interval_s=.1),
+                            motion=dict(polarity='polarity.json'))
+            with patch('mount_recording.background', return_value=nullcontext(process)), \
+                 patch('mount_recording.time.sleep', side_effect=AssertionError('waiting for completion')):
+                with record_mount(settings, out) as (_, stop_motion):
+                    stop_motion()
+            process.stdin.write.assert_called_once_with('\n')
+            process.stdin.flush.assert_called_once()
+
     def test_acquisition_error_waits_for_started_motion_before_cleanup(self):
         from contextlib import contextmanager
         import json
