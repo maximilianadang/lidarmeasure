@@ -2,6 +2,22 @@
 
 Record MultiHarp returns on Dusty and see photon counts versus range in your browser. Run acquisition commands from the `lidarmeasure` checkout on your computer or on Dusty. [ARM64 setup](docs/arm64-setup.md)
 
+## Set a new shared zero
+
+Restore the calibrated pose with the beam aimed at the outlet, tracking off, and the upper axis vertical. This saves the shared zero for mount moves and LiDAR position logging on Dusty.
+
+```bash
+(cd ../astromount && .venv/bin/python zero_mount.py "baseline-$(date +%Y%m%d-%H%M%S).json")
+```
+
+## Return to home
+
+Run this on Dusty between captures. It moves the mount to the saved outlet zero selected by `baseline` in `../astromount/config.json`.
+
+```bash
+(cd ../astromount && .venv/bin/python point.py 0 0)
+```
+
 ## Stationary measurements
 
 **Record for the configured duration.** Edit `profiles.measurement.duration_ms` in `lidar-settings.json` on Dusty. For 30 seconds, set it to `30000`.
@@ -133,10 +149,24 @@ Use your saved run folder in the examples that select a capture. Replots use tha
 
 Background-subtracted files use the `-background-subtracted` suffix.
 
-**Replot a capture with saved mount coordinates.** This writes `motion.png`.
+**Replot a capture with saved mount coordinates.** This writes `motion.png`. For a damp run folder, it plots commanded and measured pointing and any logged wind.
 
 ```bash
 /usr/bin/python3 -I plot_motion.py output/20261202T003336398710Z-measurement
+```
+
+## Check the current wind
+
+Run on the LiDAR host between scans. This prints horizontal wind speed in m/s and the direction the wind comes from in the Thies sensor frame. Use the sibling lidar-feedback checkout with its field dependencies installed.
+
+```bash
+(cd ../lidar-feedback && .venv/bin/python -m lidar_feedback.thies --port /dev/ttyUSB0)
+```
+
+Add `--watch` for continuous readings. Press **Ctrl+C** to stop.
+
+```bash
+(cd ../lidar-feedback && .venv/bin/python -m lidar_feedback.thies --port /dev/ttyUSB0 --watch)
 ```
 
 ## Check the input rates

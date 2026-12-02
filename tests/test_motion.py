@@ -25,6 +25,9 @@ class MotionTests(unittest.TestCase):
             self.assertEqual(float(motion['sweep_argv'][index+1]), configured[key])
         settings, _ = load_settings('measurement', ['--deadband', '.02'], moving=True)
         self.assertEqual(settings['motion']['deadband'], .02)
+        self.assertFalse(settings['motion']['stop_at_end'])
+        settings, _ = load_settings('measurement', ['--stop-at-end'], moving=True)
+        self.assertTrue(settings['motion']['stop_at_end'])
 
     def test_inline_wind_scan_uses_flags_without_reading_a_waypoint_csv(self):
         from capture_config import load_settings
@@ -76,7 +79,7 @@ class MotionTests(unittest.TestCase):
         from capture_config import load_settings
         from astromount_sequence import MOTION_FIELDS
         defaults = load_settings('measurement', [], moving=True)[0]['motion']
-        config=dict(port='fake',interval_s=.01,motion=dict(defaults,delta=True,
+        config=dict(port='fake',interval_s=.01,motion=dict(defaults,delta=True,stop_at_end=True,
                     targets=[dict(azimuth=1,elevation=2,duration_s=10),dict(azimuth=-1,elevation=-2,duration_s=20)],
                     positive_directions=['west','south']))
         def execute(control, frame, points, **kw):
@@ -103,6 +106,7 @@ class MotionTests(unittest.TestCase):
             self.assertEqual(calls,['sweep','stop'])
             self.assertEqual(sweep.call_args.args[2], [(1,2,10),(-1,-2,20)])
             self.assertTrue(sweep.call_args.kwargs['delta'])
+            self.assertTrue(sweep.call_args.kwargs['stop_at_end'])
             self.assertEqual(logging.call_args.kwargs['path'], out/'logs/sweep.jsonl')
             self.assertTrue((out/'motion-complete').exists())
             row=json.loads((out/'mount-coordinates.jsonl').read_text().splitlines()[0])

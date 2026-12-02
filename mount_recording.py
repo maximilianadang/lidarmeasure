@@ -22,7 +22,8 @@ def record_mount(settings, out):
         return
     root = Path(__file__).resolve().parent
     repo = (root / config['repo']).resolve()
-    baseline = (repo / config['baseline']).resolve()
+    baseline_settings = config if settings.get('motion') else json.loads((repo / 'config.json').read_text())
+    baseline = (repo / baseline_settings['baseline']).resolve()
     interval = config['interval_s']
     if not math.isfinite(interval) or interval <= 0: raise ValueError('mount.interval_s must be finite and positive')
     snapshot = out / 'mount-baseline.json'
@@ -36,6 +37,14 @@ def record_mount(settings, out):
     if settings.get('motion'):
         motion = dict(settings['motion'])
         if 'csv_source' in motion: (out / 'motion.csv').write_text(motion.pop('csv_source'))
+        if settings.get('save_scan_replay') and motion.get('path') and not motion.get('delta') and 'wind_scan' not in motion:
+            sidecar = Path(motion['path']).with_suffix('.scan.json')
+            try:
+                (out / 'motion.scan.json').write_bytes(sidecar.read_bytes())
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                print(f'Scan wind context unavailable. {error}', flush=True)
         polarity = (repo / motion.pop('polarity')).read_text()
         (out / 'mount-polarity.json').write_text(polarity)
         config['motion'] = dict(motion, positive_directions=json.loads(polarity)['positive_directions'])

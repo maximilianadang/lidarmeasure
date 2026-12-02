@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import subprocess
 import time
 
 import numpy as np
@@ -14,6 +15,7 @@ from capture_config import ROOT, load_settings, snapshot_settings, configure, ch
 from plotting import generate_plots
 from mount_recording import record_mount
 from live_preview import preview_server
+from native_process import native_env
 from run_paths import create_run
 from stream_capture import stream_events as events, atomic_json
 
@@ -107,8 +109,6 @@ def run(profile_name, moving=False):
             print('Wind scan geometry and timing validated. Use lidar-sweep --dry-run to preview a wind reading.',
                   flush=True)
             return
-        import subprocess
-        from native_process import native_env
         repo = (ROOT / settings['mount']['repo']).resolve()
         subprocess.run([str(repo / '.venv/bin/python'), str(repo / 'sweep.py'),
                         *settings['motion']['sweep_argv']], env=native_env(), check=True)
@@ -211,6 +211,18 @@ def run(profile_name, moving=False):
                 summary.update(status='failed', error='Plotting failed: ' + str(plot_errors))
             write_json(out / 'summary.json', summary)
             if plot_errors and not failed: raise RuntimeError(summary['error'])
+    if moving and settings.get('save_scan_replay'):
+        # Run the local viewer with native Python after the acquisition and mount have closed.
+        python = ROOT.parent / 'lidar-feedback/.venv/bin/python'
+        try:
+            subprocess.run([str(python), '-I', '-u', '-m', 'lidar_feedback.replay', str(out)],
+                           env=native_env(), check=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            summary['scan_replay_error'] = str(error)
+            print(f'Acquisition saved. Scan replay unavailable. {error}', flush=True)
+        else:
+            summary['scan_replay'] = 'scan-replay.gif'
+        write_json(out / 'summary.json', summary)
     pointer = {'measurement': 'latest-measurement.txt', 'capture': 'latest-measurement.txt', 'waterfall': 'latest-waterfall.txt',
                'vendor-demo': 'latest-vendor-demo.txt'}[profile_name]
     (output / pointer).write_text(str(out))

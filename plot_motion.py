@@ -1,4 +1,4 @@
-"""Plot saved lidar and mount data on their recorded Unix time origin."""
+"""Plot mount motion and any LiDAR data on their shared time origin."""
 import argparse
 import json
 from pathlib import Path
@@ -13,8 +13,59 @@ from histogram_data import capture_histograms, capture_period_ps
 from range_transform import WRAPPED_RANGE_LABEL, range_axis
 
 
+def _plot_damp_motion(directory, summary, start_s, end_s):
+    """Plot commanded and measured pointing on the mount's own clock."""
+    coordinates = [json.loads(line) for line in
+                   (directory / 'mount-coordinates.jsonl').read_text().splitlines()]
+    if not coordinates:
+        raise ValueError('Motion plotting needs a mount sample')
+    events = [json.loads(line) for line in
+              (directory / 'logs' / 'sweep.jsonl').read_text().splitlines()]
+    began = next((row['began_monotonic_s'] for row in events if row['event'] == 'plan'),
+                 coordinates[0]['started_monotonic_s'])
+    measured = np.array([
+        ((row['started_monotonic_s'] + row['finished_monotonic_s']) / 2 - began,
+         row['azimuth_deg'], row['elevation_deg'])
+        for row in coordinates
+    ])
+    commanded = np.array([(row['issued_at'] - began, *(row['commanded_azel'] or (None, None)))
+                          for row in events if row['event'] == 'target'], dtype=float)
+    wind = np.array([(row['received_monotonic_s'] - began, row['speed_m_s'], row['wind_from_deg'])
+                     for row in events if row['event'] == 'wind'], dtype=float)
+
+    fig, axes = plt.subplots(4 if wind.size else 2, sharex=True,
+                             figsize=(10, 8 if wind.size else 5), layout='constrained')
+    try:
+        for index, label in enumerate(('Azimuth (°)\n+ right', 'Elevation (°)')):
+            axis = axes[index]
+            axis.axhline(0, color='0.7', linewidth=.8)
+            if commanded.size:
+                axis.plot(commanded[:, 0], commanded[:, index + 1], '--', label='Commanded')
+            axis.plot(measured[:, 0], measured[:, index + 1], '.-', markersize=2, label='Measured')
+            axis.set_ylabel(label)
+            axis.legend(loc='best')
+        if wind.size:
+            axes[2].plot(wind[:, 0], wind[:, 1], '.-', markersize=3)
+            axes[2].set_ylabel('Wind speed (m/s)')
+            axes[3].plot(wind[:, 0], wind[:, 2], '.', markersize=3)
+            axes[3].set_ylabel('Wind from (°)')
+        axes[-1].set_xlabel('Time from sweep start (s)')
+        if start_s is not None or end_s is not None:
+            axes[-1].set_xlim(left=start_s, right=end_s)
+        fig.suptitle(f"Damp run · {summary['status']}")
+        fig.savefig(directory / 'motion.png', dpi=180)
+    finally:
+        plt.close(fig)
+    print('PLOT', directory / 'motion.png', flush=True)
+
+
 def plot_motion(directory, start_s=None, end_s=None, color_max=None):
     directory = Path(directory)
+    summary_path = directory / 'summary.json'
+    if summary_path.is_file():
+        summary = json.loads(summary_path.read_text())
+        if summary.get('mode') == 'damp':
+            return _plot_damp_motion(directory, summary, start_s, end_s)
     settings = json.loads((directory / 'lidar-settings.json').read_text())
     profile, config = settings['profiles']['measurement'], settings['plot']
 
