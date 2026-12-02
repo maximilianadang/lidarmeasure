@@ -18,6 +18,8 @@ def load_settings(profile_name, argv=None, moving=False):
     path = known.settings.resolve()
     settings = read_settings(path)
     parser = argparse.ArgumentParser(parents=[bootstrap])
+    parser.add_argument('--preview', action=argparse.BooleanOptionalAction, default=None,
+                        help='Serve a live view of streaming returns for manual viewing')
     motion = settings.get('motion')
     if motion:
         sys.path.insert(0, str((ROOT / settings['mount']['repo']).resolve()))
@@ -28,7 +30,12 @@ def load_settings(profile_name, argv=None, moving=False):
                       delta_help='Accumulate deltas from initial measured pointing and planned endpoints')
         parser.add_argument('--wind-scan', type=Path,
                             help='Use a surveyed live downwind scan configuration and the sweep CSV timing')
+    elif profile_name == 'measurement' and not moving:
+        parser.add_argument('--until-stopped', action='store_true',
+                            help='Record until Ctrl+C')
     args = parser.parse_args(argv)
+    if args.preview is not None:
+        settings.setdefault('preview', {})['enabled'] = args.preview
     if motion:
         if 'targets' in motion or 'speed_deg_s' in motion: raise ValueError('Use sweep CSV input for lidarmove')
         csv_path = args.path.resolve() if args.path else (path.parent / motion['path']).resolve()
@@ -62,6 +69,11 @@ def load_settings(profile_name, argv=None, moving=False):
         profile['duration_ms'] = max(profile.get('window_ms', 1), math.ceil(1000 * sum(
             target.get('duration_s', motion['timeout_s']) for target in motion['targets'])))
     streaming = 'window_ms' in profile
+    if getattr(args, 'until_stopped', False):
+        profile['duration_ms'] = None
+    duration_ms = profile['duration_ms']
+    if duration_ms is None and (not streaming or moving):
+        raise ValueError('An open-ended duration requires stationary streaming acquisition')
     profile['raw_t2'] = streaming and profile['mode'] == 'T2'
     kind = profile.get('kind', 'range')
     limit = profile.get('preview_max_events', 10000)
@@ -71,7 +83,8 @@ def load_settings(profile_name, argv=None, moving=False):
         raise ValueError('Background counting requires streaming T2')
     expected_mode = profile['mode']
     if expected_mode not in ('T2', 'T3'): raise ValueError('mode must be T2 or T3')
-    keys = ["duration_ms"] + (["window_ms", "max_records", "poll_ms", "preview_max_columns"] if streaming else ["export_bins"])
+    keys = ["duration_ms"] if duration_ms is not None else []
+    keys += ["window_ms", "max_records", "poll_ms", "preview_max_columns"] if streaming else ["export_bins"]
     keys += ["bin_width_ps", "num_bins"] if expected_mode == "T2" else ["expected_bin_width_ps"]
     for key in keys:
         if type(profile[key]) is not int or profile[key] <= 0: raise ValueError(f"{key} must be a positive integer")
@@ -80,7 +93,7 @@ def load_settings(profile_name, argv=None, moving=False):
     if expected_mode == "T3" and (type(profile["binning_code"]) is not int or not 0 <= profile["binning_code"] <= 24):
         raise ValueError("Invalid binning_code")
     if type(profile["save_ptu"]) is not bool: raise ValueError("save_ptu must be a JSON boolean")
-    if streaming and profile["window_ms"] > profile["duration_ms"]:
+    if streaming and duration_ms is not None and profile["window_ms"] > duration_ms:
         raise ValueError("window_ms must not exceed duration_ms")
     if streaming:
         for key, default in [('chunk_records', 1000000), ('chunk_seconds', 5)]:

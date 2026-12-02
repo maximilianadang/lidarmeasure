@@ -119,8 +119,9 @@ def run(profile_name, moving=False):
     output = Path(settings.get('output_dir', ROOT / 'output'))
     out = Path(os.environ['LIDAR_RUN_DIR']) if os.environ.get('LIDAR_RUN_DIR') else create_run(output, profile_name)
     snapshot_settings(settings, out)
+    duration_ms = profile['duration_ms']
     summary = dict(schema_version=1, profile_name=profile_name, status='acquiring',
-                   started_utc=datetime.now(timezone.utc).isoformat(), duration_ms=profile['duration_ms'],
+                   started_utc=datetime.now(timezone.utc).isoformat(), duration_ms=duration_ms,
                    requested_profile=profile, settings_source=settings['settings_source'],
                    runtime_directory=str(Path(os.environ['LIDAR_RUNTIME_DIR']).resolve()),
                    code_sha256={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -128,14 +129,18 @@ def run(profile_name, moving=False):
                    configuration_sha256={name: hashlib.sha256((out / name).read_bytes()).hexdigest()
                                          for name in ('lidar-settings.json', 'device.ini', 'system.ini', 'system-source.ini')})
     write_json(out / 'summary.json', summary)
-    duration_label = 'until motion completes' if moving else f'{profile["duration_ms"]} ms'
+    if moving:
+        duration_label = 'until motion completes'
+    elif duration_ms is None:
+        duration_label = 'until Ctrl+C'
+    else:
+        duration_label = f'{duration_ms} ms'
     print(f'RUN {profile_name}: {duration_label}; settings {settings["settings_source"]}; output {out}', flush=True)
-    preview_started = False
     with ExitStack() as services:
         try:
             if 'window_ms' in profile:
                 try:
-                    preview_started = services.enter_context(preview_server(settings, out))
+                    services.enter_context(preview_server(settings, out))
                 except (OSError, RuntimeError) as error:
                     summary['preview_start_error'] = str(error)
                     print(f'Live preview unavailable. Continuing acquisition without it. {error}', flush=True)
@@ -144,7 +149,9 @@ def run(profile_name, moving=False):
                 time.sleep(.3)
                 rates = sn.getCountRates().tolist()
                 summary.update(rates_before_Hz=rates, config=sn.deviceConfig)
-                if profile.get('kind', 'range') != 'background': check_rates(settings, rates)
+                if profile.get('kind', 'range') != 'background':
+                    check_rates(settings, rates)
+                    print(f'MultiHarp SYNC: {rates[0] / 1e6:g} MHz', flush=True)
                 acquire = events if 'window_ms' in profile else histogram
                 # MHLib calls must not race snAPI's acquisition worker. Check flags after it finishes.
                 with record_mount(settings, out) as mount_health:
@@ -197,14 +204,7 @@ def run(profile_name, moving=False):
                 summary.update(status='failed', error='Plotting failed: ' + str(plot_errors))
             write_json(out / 'summary.json', summary)
             if plot_errors and not failed: raise RuntimeError(summary['error'])
-        pointer = {'measurement': 'latest-measurement.txt', 'capture': 'latest-measurement.txt', 'waterfall': 'latest-waterfall.txt',
-                   'vendor-demo': 'latest-vendor-demo.txt'}[profile_name]
-        (output / pointer).write_text(str(out))
-        print('COMPLETE', out, flush=True)
-        try:
-            if not moving and preview_started:
-                print('Recording finished. Preview remains at http://localhost:'
-                      f"{settings.get('preview', {}).get('port', 8765)} — Ctrl+C to close.", flush=True)
-                while True:
-                    time.sleep(1)
-        except KeyboardInterrupt: pass
+    pointer = {'measurement': 'latest-measurement.txt', 'capture': 'latest-measurement.txt', 'waterfall': 'latest-waterfall.txt',
+               'vendor-demo': 'latest-vendor-demo.txt'}[profile_name]
+    (output / pointer).write_text(str(out))
+    print('COMPLETE', out, flush=True)

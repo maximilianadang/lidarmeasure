@@ -14,17 +14,21 @@ From your local checkout or from the checkout on Dusty (`dusty@ubuntu.local`):
 From another computer, the launcher runs the command in
 `~/workspace/terraforming_mars/lidarmeasure` on Dusty. The run files and any paths
 you pass, including `--settings`, are on Dusty. Use an interactive terminal for
-Ctrl+C to reach the remote recorder. Once Dusty reports that the preview is
-ready, the launcher opens a separate SSH tunnel and launches your local browser.
-The automatic tunnel uses non-interactive SSH authentication. A tunnel or
-browser failure leaves the run active.
+Ctrl+C to reach the remote recorder.
 
-When launching from a shell on Dusty, open the loopback URL if your browser is
-on Dusty. If your browser is on another computer, run the printed SSH tunnel
-command there. A viewer startup failure is recorded in `summary.json` and
-acquisition continues. After a normal recording and plotting finish, a running
-preview stays open until Ctrl+C. During acquisition, Ctrl+C requests a stop and
-final drain.
+Add `--preview` to start the live viewer. When launched from another computer,
+the launcher forwards the preview port and prints a URL you can open manually.
+When running inside an SSH session on Dusty, run the printed port-forward
+command on your computer and open the URL there. The preview closes when
+the run finishes saving its results.
+
+For an open-ended stationary capture with a live view, run the following command.
+
+```bash
+./run-python lidarmeasure.py --until-stopped --preview
+```
+
+Press Ctrl+C to stop recording and save buffered events.
 
 ## Configuration
 
@@ -79,8 +83,7 @@ the histogram uses `plot.histogram_interval.start_s` and `duration_s`.
 Custom intervals or changed settings rebin saved events using the same code.
 Older `decoded-events.npz` and waterfall-profile recordings remain readable.
 
-`preview.json` is one atomically replaced latest-processed-batch histogram, independent of
-disk chunking. The browser has one request in flight and retains no batch history.
+`preview.json` holds the final processed-batch snapshot and also updates during acquisition with the live view enabled. The browser has one request in flight and retains no batch history.
 Closing it does not affect recording. Preview errors do not erase recorded events.
 
 ## Mount coordinates

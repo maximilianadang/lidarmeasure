@@ -46,7 +46,7 @@ class Processor:
         self.decoder = T2Delays()
         self.overflow = 0
         self.writer = ChunkWriter(out, profile, progress)
-        self.progress['summary_deferred'] = sum(rates[1:]) > 1000000
+        self.progress['summary_deferred'] = profile.get('duration_ms') is None or sum(rates[1:]) > 1000000
         self.summary = Summary(profile, settings['plot']) if 'plot' in settings and not self.progress['summary_deferred'] else None
         self.timings = {}
         self.last_preview = 0
@@ -89,7 +89,10 @@ class Processor:
         def preview():
             try: publish(self.out, delay, channels, profile, self.settings['plot']['channel'], p['batches'], elapsed)
             except OSError as error: print(f'PREVIEW could not update: {error}', file=sys.stderr, flush=True)
-        if 'plot' in self.settings and (finished or time.monotonic()-self.last_preview >= self.settings.get('preview', {}).get('refresh_ms', 500)/1000):
+        preview_config = self.settings.get('preview', {})
+        refresh_s = preview_config.get('refresh_ms', 500) / 1000
+        if 'plot' in self.settings and (finished or (preview_config.get('enabled', False) and
+                                                    time.monotonic() - self.last_preview >= refresh_s)):
             self.last_preview = time.monotonic()
             jobs.append(self.pool.submit(measured, 'preview', preview))
         errors = []

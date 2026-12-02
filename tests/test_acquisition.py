@@ -1,15 +1,103 @@
 import json
+import signal
 import tempfile
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
+import numpy as np
 import acquisition
 from capture_config import load_settings
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_timed_capture_closes_preview_before_reporting_complete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, profile = load_settings('measurement', ['--preview'])
+            settings['output_dir'] = tmp
+            sn = Mock(deviceConfig={})
+            sn.getCountRates.return_value = np.array([10000000, 1])
+            preview = MagicMock()
+            preview.__enter__.return_value = True
+
+            def report(*args, **kwargs):
+                if args and args[0] == 'COMPLETE':
+                    preview.__exit__.assert_called_once()
+
+            with (
+                patch('acquisition.load_settings', return_value=(settings, profile)),
+                patch('acquisition.preview_server', return_value=preview),
+                patch('acquisition.device_session', return_value=nullcontext((sn, Mock()))),
+                patch('acquisition.record_mount', return_value=nullcontext()),
+                patch('acquisition.events', return_value={'stream': {'input_records': 0}}),
+                patch('acquisition.check_rates'),
+                patch('acquisition.check_acquisition', return_value={'measurement_description': {'NumRecs': 0}}),
+                patch('acquisition.measurement_clock', return_value={}),
+                patch('acquisition.time.sleep', side_effect=[None]),
+                patch('acquisition.print', side_effect=report, create=True) as printed,
+                patch.dict('os.environ', LIDAR_RUNTIME_DIR=tmp, LIDAR_RUN_DIR=''),
+            ):
+                acquisition.run('measurement')
+
+            preview.__exit__.assert_called_once()
+            self.assertEqual(printed.call_args.args[0], 'COMPLETE')
+
+    def test_until_stopped_saves_final_batch_and_closes_preview(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / 'aiming.json'
+            config.write_text(json.dumps({
+                'extends': str(acquisition.ROOT / 'lidar-settings.json'),
+                'output_dir': tmp,
+                'expected_sync_rate_hz': 1000000,
+                'sync_rate_tolerance_hz': 100000,
+                'profiles': {'measurement': {'duration_ms': 100}},
+                'mount': {'enabled': False},
+            }))
+            sn = Mock(deviceConfig={'BaseResolution': 80})
+            sn.getCountRates.return_value = np.array([1000000, 1])
+            measurement = Mock()
+            measurement.isFinished.side_effect = [False, True]
+            preview = MagicMock()
+            preview.__enter__.return_value = True
+
+            def get_block():
+                if measurement.getBlock.call_count == 1:
+                    signal.raise_signal(signal.SIGINT)
+                    return np.array([0x8000000a, 510], dtype=np.uint32)
+                return np.array([0xfe000100, 0x8000000a, 510], dtype=np.uint32)
+
+            measurement.getBlock.side_effect = get_block
+            with (
+                patch('sys.argv', ['lidarmeasure.py', '--settings', str(config), '--until-stopped', '--preview']),
+                patch('acquisition.preview_server', return_value=preview),
+                patch('acquisition.device_session', return_value=nullcontext((sn, measurement))),
+                patch('acquisition.measurement_clock', return_value={}),
+                patch('acquisition.check_acquisition', return_value={'measurement_description': {'NumRecs': 5}}),
+                patch('acquisition.time', wraps=acquisition.time) as clock,
+                patch('stream_capture.shutil.disk_usage', return_value=Mock(free=10**12)),
+                patch.dict('os.environ', LIDAR_RUNTIME_DIR=tmp, LIDAR_RUN_DIR='', MPLCONFIGDIR=tmp),
+            ):
+                clock.sleep.side_effect = [None]
+                acquisition.run('measurement')
+
+            measurement.startBlock.assert_called_once()
+            self.assertEqual(measurement.startBlock.call_args.kwargs['acqTime'], 0)
+            measurement.stopMeasure.assert_called_once()
+            preview.__exit__.assert_called_once()
+            out = Path((root / 'latest-measurement.txt').read_text())
+            summary = json.loads((out / 'summary.json').read_text())
+            self.assertIsNone(summary['duration_ms'])
+            self.assertEqual(summary['status'], 'stopped')
+            self.assertEqual(summary['rates_before_Hz'][0], 1000000)
+            self.assertEqual(summary['stream']['stop_reason'], 'user')
+            self.assertEqual(summary['stream']['committed_records'], 2)
+            self.assertTrue((out / 'preview.json').exists())
+            with np.load(out / 'waterfall.npz') as waterfall:
+                self.assertGreater(waterfall['time_edges_s'][-1], 0.1)
+                self.assertEqual(waterfall['counts'].sum(), 2)
+
     def test_preview_start_failure_still_records_and_plots(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -140,7 +228,6 @@ class LifecycleTests(unittest.TestCase):
 
 class AcquisitionDataTests(unittest.TestCase):
     def test_histogram_exports_and_selected_channel_summary(self):
-        import numpy as np
         sn = Mock()
         measurement = Mock()
         measurement.getData.return_value = (np.array([[0, 0], [1, 2], [8, 3]]), np.array([0, 80]))
