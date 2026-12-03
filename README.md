@@ -99,10 +99,10 @@ Use your saved run folder in the examples that select a capture. Replots use tha
 /usr/bin/python3 -I plot_waterfall.py
 ```
 
-**Pass a run folder to select a saved capture.** This example uses the 00:33 UTC recording.
+**Pass a run folder to select a saved capture.** This example uses the 00:43 UTC recording.
 
 ```bash
-/usr/bin/python3 -I plot_waterfall.py output/20261202T003336398710Z-measurement
+/usr/bin/python3 -I plot_waterfall.py output/20261202T004351238337Z-measurement
 ```
 
 **Add `--range-m` to set the displayed range in meters.**
