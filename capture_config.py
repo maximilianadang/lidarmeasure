@@ -17,6 +17,7 @@ _WIND_OPTIONS = (
     ('outlet_range_m', float, 'Slant range from the LiDAR to the outlet at zero'),
     ('far_m', float, 'End distance along the scan direction from the outlet in meters'),
     ('near_m', float, 'Start distance along the scan direction from the outlet in meters'),
+    ('height_m', float, 'Traverse height above the outlet in meters'),
     ('wind_port', str, 'Thies anemometer serial device'),
     ('wind_baud', int, 'Thies anemometer baud rate'),
     ('wind_north_deg', float, 'Clockwise angle from the zero heading to sensor north'),

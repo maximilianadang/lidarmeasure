@@ -33,7 +33,7 @@ class MotionTests(unittest.TestCase):
         from capture_config import load_settings
         args = ['--outlet-range-m', '20', '--near-m', '2', '--far-m', '15',
                 '--wind-port', '/dev/test', '--wind-north-deg', '90',
-                '--approach-s', '3', '--traverse-s', '30']
+                '--approach-s', '3', '--traverse-s', '30', '--height-m', '0.5']
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / 'settings.json'
             original = Path(__file__).resolve().parents[1] / 'motion-settings.json'
@@ -46,6 +46,7 @@ class MotionTests(unittest.TestCase):
         self.assertEqual(motion['wind_scan']['outlet_range_m'], 20)
         self.assertEqual(motion['wind_scan']['near_m'], 2)
         self.assertEqual(motion['wind_scan']['far_m'], 15)
+        self.assertEqual(motion['wind_scan']['height_m'], 0.5)
         self.assertEqual(motion['wind_scan']['wind_port'], '/dev/test')
         self.assertEqual(motion['wind_scan']['wind_north_deg'], 90)
 
